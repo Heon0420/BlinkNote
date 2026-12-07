@@ -1,5 +1,19 @@
 # BlinkNote
 
+<p align="center">
+  <img src="icon.png" width="128" alt="BlinkNote Icon">
+</p>
+
+<h1 align="center">BlinkNote</h1>
+
+<p align="center">
+  <strong>Just a note. Nothing more.</strong>
+</p>
+
+<p align="center">
+  A minimal, lightweight scratchpad for macOS.
+</p>
+
 ![BlinkNote](banner.png)
 
 **Just a note. Nothing more.**
