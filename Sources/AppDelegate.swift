@@ -1,0 +1,653 @@
+import AppKit
+import UniformTypeIdentifiers
+
+/// Standard AppKit editing and Korean input, with plain-text paste only.
+final class ScratchTextView: NSTextView {
+    let noteUndoManager = UndoManager()
+
+    override func paste(_ sender: Any?) {
+        pasteAsPlainText(sender)
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate, NSOpenSavePanelDelegate, NSMenuItemValidation {
+    private(set) var window: NoteWindow!
+    private(set) var textView: ScratchTextView!
+    private(set) var notebook = Notebook()
+    private(set) var storageError: String?
+    private let store: NoteStore
+    private var loadFailed = false
+    private var editorHost: NSView!
+    private var activeScrollView: NSScrollView?
+    private var editors: [UUID: NSScrollView] = [:]
+    let tabShelf = TabShelf()
+    private let statusLabel = NSTextField(labelWithString: L10n.text("autosave"))
+    private let statusIcon = NSImageView()
+    private let tabUndo = UndoManager()
+    private var preferTabUndo = false
+    var confirmationHandler: (() -> Bool)?
+
+    init(store: NoteStore = .local) {
+        self.store = store
+        super.init()
+        tabUndo.groupsByEvent = false
+        tabUndo.levelsOfUndo = 50
+        do {
+            notebook = try store.load()
+        } catch {
+            loadFailed = true
+            storageError = L10n.text("load_error")
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(undoDidChange(_:)),
+                                               name: Notification.Name.NSUndoManagerDidUndoChange, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(undoDidChange(_:)),
+                                               name: Notification.Name.NSUndoManagerDidRedoChange, object: nil)
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        buildMenu()
+        buildWindow()
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(textView)
+        NSApp.activate(ignoringOtherApps: true)
+        if let storageError { presentError(L10n.text("autosave_unavailable"), detail: storageError) }
+    }
+
+    func buildWindow() {
+        NSWindow.allowsAutomaticWindowTabbing = false
+        window = NoteWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 680, height: 480),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "BlinkNote"
+        window.minSize = NSSize(width: 440, height: 280)
+        window.isReleasedWhenClosed = false
+        window.isRestorable = false
+        window.tabbingMode = .disallowed
+        window.delegate = self
+        window.center()
+        window.updatePlacement()
+
+        let content = NSView()
+        window.contentView = content
+
+        let tabBar = ChromeSurface(tint: 0.075)
+        tabShelf.onSelect = { [weak self] in self?.selectTab(id: $0) }
+        tabShelf.onClose = { [weak self] in self?.closeTab(id: $0) }
+        tabBar.addSubview(tabShelf)
+
+        let addTab = tabControl("plus", label: L10n.text("new_tab"), action: #selector(newTab(_:)))
+        tabBar.addSubview(addTab)
+        let topDivider = ChromeRule()
+        editorHost = NSView()
+        editorHost.translatesAutoresizingMaskIntoConstraints = false
+
+        let footer = ChromeSurface(tint: 0.035)
+        statusIcon.translatesAutoresizingMaskIntoConstraints = false
+        statusIcon.setAccessibilityElement(false)
+        statusLabel.font = .systemFont(ofSize: 11)
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        updateStorageStatus()
+
+        let copyButton = footerButton(L10n.text("copy_all"), icon: "doc.on.doc", action: #selector(copyAll(_:)),
+                                      help: L10n.text("copy_help"))
+        let clearButton = footerButton(L10n.text("clear"), icon: "eraser", action: #selector(clearNote(_:)),
+                                       help: L10n.text("clear_help"))
+        let saveButton = footerButton(L10n.text("save_button"), icon: "square.and.arrow.down", action: #selector(saveText(_:)),
+                                      help: L10n.text("save_help"))
+        let divider = ChromeRule()
+
+        content.addSubview(tabBar)
+        content.addSubview(topDivider)
+        content.addSubview(editorHost)
+        content.addSubview(footer)
+        content.addSubview(divider)
+        footer.addSubview(statusIcon)
+        footer.addSubview(statusLabel)
+        footer.addSubview(saveButton)
+        footer.addSubview(copyButton)
+        footer.addSubview(clearButton)
+
+        NSLayoutConstraint.activate([
+            tabBar.topAnchor.constraint(equalTo: content.topAnchor),
+            tabBar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            tabBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            tabBar.heightAnchor.constraint(equalToConstant: 48),
+            tabShelf.topAnchor.constraint(equalTo: tabBar.topAnchor),
+            tabShelf.bottomAnchor.constraint(equalTo: tabBar.bottomAnchor),
+            tabShelf.leadingAnchor.constraint(equalTo: tabBar.leadingAnchor),
+            tabShelf.trailingAnchor.constraint(equalTo: addTab.leadingAnchor, constant: -4),
+            addTab.centerYAnchor.constraint(equalTo: tabBar.centerYAnchor),
+            addTab.widthAnchor.constraint(equalToConstant: 30),
+            addTab.heightAnchor.constraint(equalToConstant: 28),
+            addTab.trailingAnchor.constraint(equalTo: tabBar.trailingAnchor, constant: -12),
+            topDivider.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
+            topDivider.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            topDivider.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            editorHost.topAnchor.constraint(equalTo: topDivider.bottomAnchor),
+            editorHost.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            editorHost.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            editorHost.bottomAnchor.constraint(equalTo: divider.topAnchor),
+            divider.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            divider.bottomAnchor.constraint(equalTo: footer.topAnchor),
+            footer.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            footer.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            footer.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            footer.heightAnchor.constraint(equalToConstant: 52),
+            statusIcon.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 16),
+            statusIcon.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            statusIcon.widthAnchor.constraint(equalToConstant: 14),
+            statusIcon.heightAnchor.constraint(equalToConstant: 14),
+            statusLabel.leadingAnchor.constraint(equalTo: statusIcon.trailingAnchor, constant: 6),
+            statusLabel.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            clearButton.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -14),
+            clearButton.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            copyButton.trailingAnchor.constraint(equalTo: clearButton.leadingAnchor, constant: -8),
+            copyButton.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            saveButton.trailingAnchor.constraint(equalTo: copyButton.leadingAnchor, constant: -8),
+            saveButton.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            saveButton.leadingAnchor.constraint(greaterThanOrEqualTo: statusLabel.trailingAnchor, constant: 12)
+        ])
+        content.layoutSubtreeIfNeeded()
+        showCurrentTab()
+    }
+
+    private func tabControl(_ symbol: String, label: String, action: Selector) -> NSButton {
+        let button = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: label)!, target: self, action: action)
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        button.toolTip = label
+        button.setAccessibilityLabel(label)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        return button
+    }
+
+    private func footerButton(_ title: String, icon: String, action: Selector, help: String) -> NSButton {
+        let button = NSButton(title: title, target: self, action: action)
+        button.bezelStyle = .rounded
+        button.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
+        button.imagePosition = .imageLeading
+        button.toolTip = help
+        button.translatesAutoresizingMaskIntoConstraints = false
+        return button
+    }
+
+    private func makeEditor(for note: Note) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = .textBackgroundColor
+
+        let textView = ScratchTextView(frame: NSRect(x: 0, y: 0, width: 680, height: 430))
+        textView.isRichText = false
+        textView.importsGraphics = false
+        textView.isEditable = true
+        textView.isSelectable = true
+        textView.allowsUndo = true
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.isAutomaticSpellingCorrectionEnabled = false
+        textView.isAutomaticLinkDetectionEnabled = false
+        textView.isAutomaticDataDetectionEnabled = false
+        textView.isContinuousSpellCheckingEnabled = false
+        textView.isGrammarCheckingEnabled = false
+        textView.isAutomaticTextCompletionEnabled = false
+        if #available(macOS 15.0, *) {
+            textView.writingToolsBehavior = .none
+        }
+        textView.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
+        textView.textColor = .textColor
+        textView.backgroundColor = .textBackgroundColor
+        textView.textContainerInset = NSSize(width: 22, height: 20)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.textContainer?.containerSize = NSSize(width: 640, height: CGFloat.greatestFiniteMagnitude)
+        textView.textContainer?.widthTracksTextView = true
+        textView.setAccessibilityLabel(L10n.text("editor_label"))
+        textView.string = note.text
+        textView.delegate = self
+        scrollView.documentView = textView
+        return scrollView
+    }
+
+    private func showCurrentTab(animated: Bool = false) {
+        let note = notebook.selectedNote
+        let scrollView = editors[note.id] ?? makeEditor(for: note)
+        editors[note.id] = scrollView
+        activeScrollView?.removeFromSuperview()
+        activeScrollView = scrollView
+        editorHost.addSubview(scrollView)
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: editorHost.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: editorHost.bottomAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: editorHost.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: editorHost.trailingAnchor)
+        ])
+        textView = scrollView.documentView as? ScratchTextView
+        window.makeFirstResponder(textView)
+        tabShelf.update(notes: notebook.notes, selectedID: notebook.selectedID, animated: animated)
+        if animated { NoteMotion.switchEditor(scrollView) }
+    }
+
+    func selectTab(at index: Int) {
+        guard notebook.notes.indices.contains(index) else { return }
+        selectTab(id: notebook.notes[index].id)
+    }
+
+    private func selectTab(id: UUID) {
+        // A click can arrive from a tab that the notebook has already removed.
+        guard notebook.notes.contains(where: { $0.id == id }) else { return }
+        if id == notebook.selectedID {
+            tabShelf.update(notes: notebook.notes, selectedID: notebook.selectedID, animated: false)
+            window.makeFirstResponder(textView)
+            return
+        }
+        finishEditing()
+        notebook.selectedID = id
+        showCurrentTab(animated: true)
+        persist()
+    }
+
+    @objc func newTab(_ sender: Any?) {
+        finishEditing()
+        let note = Note()
+        notebook.notes.append(note)
+        notebook.selectedID = note.id
+        showCurrentTab(animated: true)
+        persist()
+    }
+
+    @objc func closeTab(_ sender: Any?) {
+        closeTab(id: notebook.selectedID)
+    }
+
+    private func closeTab(id: UUID) {
+        guard notebook.notes.contains(where: { $0.id == id }) else { return }
+        finishEditing()
+        guard let note = notebook.notes.first(where: { $0.id == id }) else { return }
+        if !note.text.isEmpty {
+            guard confirmDiscard(L10n.format("close_title", note.title),
+                                 detail: L10n.text("close_detail"),
+                                 button: L10n.text("close_tab")) else {
+                window.makeFirstResponder(textView)
+                return
+            }
+        }
+        removeTab(id: id)
+    }
+
+    private func removeTab(id: UUID) {
+        // Resolve the index again after the modal confirmation.
+        guard let index = notebook.notes.firstIndex(where: { $0.id == id }) else { return }
+        let wasSelected = id == notebook.selectedID
+        let note = notebook.notes.remove(at: index)
+        let placeholder = notebook.notes.isEmpty ? Note() : nil
+        if let placeholder { notebook.notes.append(placeholder) }
+        if wasSelected { notebook.selectedID = notebook.notes[min(index, notebook.notes.count - 1)].id }
+        if wasSelected {
+            showCurrentTab(animated: true)
+        } else {
+            tabShelf.update(notes: notebook.notes, selectedID: notebook.selectedID, animated: true)
+            window.makeFirstResponder(textView)
+        }
+        editors.removeValue(forKey: id)
+        registerTabUndo { delegate in
+            delegate.restoreTab(note, index: index, placeholderID: placeholder?.id)
+        }
+        preferTabUndo = true
+        persist()
+    }
+
+    private func restoreTab(_ note: Note, index: Int, placeholderID: UUID?) {
+        guard !notebook.notes.contains(where: { $0.id == note.id }) else { return }
+        finishEditing()
+        if let placeholderID,
+           let blankIndex = notebook.notes.firstIndex(where: { $0.id == placeholderID && $0.text.isEmpty }) {
+            notebook.notes.remove(at: blankIndex)
+            editors.removeValue(forKey: placeholderID)
+        }
+        notebook.notes.insert(note, at: min(index, notebook.notes.count))
+        notebook.selectedID = note.id
+        showCurrentTab(animated: true)
+        registerTabUndo { $0.removeTab(id: note.id) }
+        preferTabUndo = true
+        persist()
+    }
+
+    private func registerTabUndo(_ action: @escaping @MainActor (AppDelegate) -> Void) {
+        let newGroup = !tabUndo.isUndoing && !tabUndo.isRedoing
+        if newGroup { tabUndo.beginUndoGrouping() }
+        tabUndo.registerUndo(withTarget: self) { delegate in
+            MainActor.assumeIsolated { action(delegate) }
+        }
+        tabUndo.setActionName(L10n.text("close_tab"))
+        if newGroup { tabUndo.endUndoGrouping() }
+    }
+
+    @objc func undoAction(_ sender: Any?) {
+        finishEditing()
+        if tabUndo.canUndo, preferTabUndo || textView.undoManager?.canUndo != true {
+            tabUndo.undo()
+        } else {
+            textView.undoManager?.undo()
+        }
+    }
+
+    @objc func redoAction(_ sender: Any?) {
+        finishEditing()
+        if preferTabUndo, tabUndo.canRedo {
+            tabUndo.redo()
+        } else {
+            textView.undoManager?.redo()
+        }
+    }
+
+    @objc func reopenClosedTab(_ sender: Any?) {
+        if tabUndo.canUndo { tabUndo.undo() }
+    }
+
+    @objc private func showHiddenTabs(_ sender: Any?) { tabShelf.toggleOverflow(sender) }
+
+    @objc private func nextTab(_ sender: Any?) {
+        selectTab(at: (notebook.selectedIndex + 1) % notebook.notes.count)
+    }
+
+    @objc private func previousTab(_ sender: Any?) {
+        selectTab(at: (notebook.selectedIndex + notebook.notes.count - 1) % notebook.notes.count)
+    }
+
+    func textDidChange(_ notification: Notification) {
+        guard let editor = notification.object as? ScratchTextView, editor === textView else { return }
+        updateCurrentText(editor.string)
+    }
+
+    func undoManager(for view: NSTextView) -> UndoManager? {
+        (view as? ScratchTextView)?.noteUndoManager
+    }
+
+    @objc private func undoDidChange(_ notification: Notification) {
+        guard let editor = textView, (notification.object as? UndoManager) === editor.noteUndoManager else { return }
+        updateCurrentText(editor.string)
+    }
+
+    private func finishEditing() {
+        textView.unmarkText()
+        textView.breakUndoCoalescing()
+        updateCurrentText(textView.string)
+    }
+
+    private func updateCurrentText(_ text: String) {
+        let index = notebook.selectedIndex
+        guard !notebook.notes[index].text.utf8.elementsEqual(text.utf8) else { return }
+        preferTabUndo = false
+        notebook.notes[index].text = text
+        tabShelf.updateTitle(for: notebook.notes[index])
+        persist()
+    }
+
+    private func persist() {
+        guard !loadFailed else { return }
+        do {
+            try store.save(notebook)
+            storageError = nil
+        } catch {
+            storageError = L10n.text("write_error")
+        }
+        updateStorageStatus()
+    }
+
+    private func updateStorageStatus() {
+        let icon = storageError == nil ? "checkmark.circle.fill" : "exclamationmark.circle.fill"
+        statusIcon.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
+        statusIcon.contentTintColor = storageError == nil ? .systemGreen : .systemRed
+        statusLabel.stringValue = storageError == nil ? L10n.text("saved_locally") : L10n.text("autosave_error")
+        statusLabel.textColor = storageError == nil ? .secondaryLabelColor : .systemRed
+        statusLabel.toolTip = storageError
+    }
+
+    @objc func saveText(_ sender: Any?) {
+        finishEditing()
+        let note = notebook.selectedNote
+        let panel = NSSavePanel()
+        panel.title = L10n.text("save_as")
+        panel.prompt = L10n.text("save")
+        panel.allowedContentTypes = [.plainText]
+        panel.allowsOtherFileTypes = false
+        panel.isExtensionHidden = false
+        panel.canCreateDirectories = true
+        panel.delegate = self
+        panel.nameFieldStringValue = note.exportName
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                try Self.writeText(note.text, to: url)
+            } catch {
+                self?.presentError(L10n.text("export_error"), detail: error.localizedDescription)
+            }
+        }
+    }
+
+    func panel(_ sender: Any, validate url: URL) throws {
+        guard url.pathExtension.lowercased() == "txt" else {
+            throw NSError(domain: NSCocoaErrorDomain, code: CocoaError.fileWriteInvalidFileName.rawValue,
+                          userInfo: [NSLocalizedDescriptionKey: L10n.text("extension_error")])
+        }
+    }
+
+    static func writeText(_ text: String, to url: URL) throws {
+        try Data(text.utf8).write(to: url, options: .atomic)
+    }
+
+    private func presentError(_ title: String, detail: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.addButton(withTitle: L10n.text("ok"))
+        alert.beginSheetModal(for: window, completionHandler: nil)
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(showHiddenTabs(_:)): return !tabShelf.hiddenIDs.isEmpty
+        case #selector(reopenClosedTab(_:)): return tabUndo.canUndo
+        case #selector(undoAction(_:)): return tabUndo.canUndo || textView?.undoManager?.canUndo == true
+        case #selector(redoAction(_:)):
+            return (preferTabUndo && tabUndo.canRedo) || textView?.undoManager?.canRedo == true
+        default: return true
+        }
+    }
+
+    func buildMenu() {
+        let bar = NSMenu()
+        let appItem = NSMenuItem()
+        bar.addItem(appItem)
+        let appMenu = NSMenu()
+        appItem.submenu = appMenu
+        appMenu.addItem(withTitle: L10n.text("about"), action: #selector(showAbout(_:)), keyEquivalent: "").target = self
+        appMenu.addItem(withTitle: L10n.text("settings"), action: #selector(showLanguageSettings(_:)), keyEquivalent: ",").target = self
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: L10n.text("hide_app"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = appMenu.addItem(withTitle: L10n.text("hide_others"), action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(withTitle: L10n.text("show_all"), action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: L10n.text("quit_app"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+        let noteMenu = NSMenu(title: L10n.text("note_menu"))
+        let noteItem = NSMenuItem(title: L10n.text("note_menu"), action: nil, keyEquivalent: "")
+        noteItem.submenu = noteMenu
+        bar.addItem(noteItem)
+        noteMenu.addItem(withTitle: L10n.text("new_note_tab"), action: #selector(newTab(_:)), keyEquivalent: "n").target = self
+        noteMenu.addItem(withTitle: L10n.text("new_tab"), action: #selector(newTab(_:)), keyEquivalent: "t").target = self
+        noteMenu.addItem(withTitle: L10n.text("close_tab"), action: #selector(closeTab(_:)), keyEquivalent: "w").target = self
+        let reopen = noteMenu.addItem(withTitle: L10n.text("reopen_tab"), action: #selector(reopenClosedTab(_:)), keyEquivalent: "t")
+        reopen.keyEquivalentModifierMask = [.command, .shift]
+        reopen.target = self
+        noteMenu.addItem(withTitle: L10n.text("save_menu"), action: #selector(saveText(_:)), keyEquivalent: "s").target = self
+        let next = noteMenu.addItem(withTitle: L10n.text("next_tab"), action: #selector(nextTab(_:)), keyEquivalent: "\t")
+        next.target = self
+        next.keyEquivalentModifierMask = [.control]
+        let previous = noteMenu.addItem(withTitle: L10n.text("previous_tab"), action: #selector(previousTab(_:)), keyEquivalent: "\t")
+        previous.target = self
+        previous.keyEquivalentModifierMask = [.control, .shift]
+        noteMenu.addItem(withTitle: L10n.text("show_hidden"), action: #selector(showHiddenTabs(_:)), keyEquivalent: "").target = self
+        noteMenu.addItem(.separator())
+        noteMenu.addItem(withTitle: L10n.text("clear_menu"), action: #selector(clearNote(_:)), keyEquivalent: "").target = self
+        noteMenu.addItem(withTitle: L10n.text("copy_all"), action: #selector(copyAll(_:)), keyEquivalent: "").target = self
+
+        let editMenu = NSMenu(title: L10n.text("edit"))
+        let editItem = NSMenuItem(title: L10n.text("edit"), action: nil, keyEquivalent: "")
+        editItem.submenu = editMenu
+        bar.addItem(editItem)
+        editMenu.addItem(withTitle: L10n.text("undo"), action: #selector(undoAction(_:)), keyEquivalent: "z").target = self
+        let redo = editMenu.addItem(withTitle: L10n.text("redo"), action: #selector(redoAction(_:)), keyEquivalent: "z")
+        redo.target = self
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: L10n.text("cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: L10n.text("copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: L10n.text("paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: L10n.text("select_all"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+
+        let windowMenu = NSMenu(title: L10n.text("window"))
+        let windowItem = NSMenuItem(title: L10n.text("window"), action: nil, keyEquivalent: "")
+        windowItem.submenu = windowMenu
+        bar.addItem(windowItem)
+        windowMenu.addItem(withTitle: L10n.text("minimize"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: L10n.text("zoom"), action: #selector(NSWindow.zoom(_:)), keyEquivalent: "")
+        NSApp.windowsMenu = windowMenu
+        NSApp.mainMenu = bar
+    }
+
+    @objc private func showLanguageSettings(_ sender: Any?) {
+        guard window.attachedSheet == nil else { return }
+        let choices = [("", L10n.text("system_language"))] + L10n.options.map { ($0.code, $0.name) }
+        let current = UserDefaults.standard.string(forKey: L10n.preferenceKey) ?? ""
+        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 240, height: 28), pullsDown: false)
+        picker.addItems(withTitles: choices.map { $0.1 })
+        picker.selectItem(at: choices.firstIndex { $0.0 == current } ?? 0)
+        picker.setAccessibilityLabel(L10n.text("language"))
+
+        let dialog = NSAlert()
+        dialog.messageText = L10n.text("language")
+        dialog.informativeText = L10n.text("restart_language")
+        dialog.accessoryView = picker
+        dialog.addButton(withTitle: L10n.text("save"))
+        dialog.addButton(withTitle: L10n.text("cancel"))
+        dialog.beginSheetModal(for: window) { response in
+            let index = picker.indexOfSelectedItem
+            guard response == .alertFirstButtonReturn, choices.indices.contains(index) else { return }
+            let code = choices[index].0
+            if code.isEmpty {
+                UserDefaults.standard.removeObject(forKey: L10n.preferenceKey)
+            } else {
+                UserDefaults.standard.set(code, forKey: L10n.preferenceKey)
+            }
+        }
+    }
+
+    @objc func copyAll(_ sender: Any?) {
+        copyContents(to: .general)
+        window.makeFirstResponder(textView)
+    }
+
+    func copyContents(to pasteboard: NSPasteboard) {
+        guard !textView.string.isEmpty else { return }
+        pasteboard.clearContents()
+        pasteboard.setString(textView.string, forType: .string)
+    }
+
+    @objc func clearNote(_ sender: Any?) {
+        guard !textView.string.isEmpty else {
+            window.makeFirstResponder(textView)
+            return
+        }
+        guard confirmDiscard(L10n.text("clear_confirm"), detail: L10n.text("clear_undo"), button: L10n.text("clear_all")) else { return }
+        window.makeFirstResponder(textView)
+        textView.unmarkText()
+        textView.breakUndoCoalescing()
+        textView.insertText("", replacementRange: NSRange(location: 0, length: (textView.string as NSString).length))
+        textView.breakUndoCoalescing()
+        textView.undoManager?.setActionName(L10n.text("clear_done"))
+    }
+
+    private func confirmDiscard(_ title: String, detail: String, button: String) -> Bool {
+        if let confirmationHandler { return confirmationHandler() }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.addButton(withTitle: L10n.text("cancel")).keyEquivalent = "\r"
+        alert.addButton(withTitle: button)
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if let textView {
+            textView.unmarkText()
+            updateCurrentText(textView.string)
+        }
+        if storageError != nil, !loadFailed { persist() }
+        if let storageError, notebook.notes.contains(where: { !$0.text.isEmpty }) {
+            return confirmDiscard(L10n.text("unsaved"), detail: storageError,
+                                  button: L10n.text("quit_anyway")) ? .terminateNow : .terminateCancel
+        }
+        return .terminateNow
+    }
+
+    func windowWillMove(_ notification: Notification) {
+        if NSEvent.pressedMouseButtons & 1 != 0 {
+            window.beginWindowDrag(at: NSEvent.mouseLocation)
+        }
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        let dragging = NSEvent.pressedMouseButtons & 1 != 0 || NSApp.currentEvent?.type == .leftMouseUp
+        window.updatePlacement(allowDragRestore: dragging)
+    }
+
+    func windowDidResize(_ notification: Notification) { window.updatePlacement() }
+    func windowDidEndLiveResize(_ notification: Notification) { window.updatePlacement() }
+
+    func windowWillEnterFullScreen(_ notification: Notification) { window.setFullScreenTransition(true) }
+    func windowDidEnterFullScreen(_ notification: Notification) { window.setFullScreenTransition(false) }
+    func windowWillExitFullScreen(_ notification: Notification) { window.setFullScreenTransition(true) }
+    func windowDidExitFullScreen(_ notification: Notification) { window.setFullScreenTransition(false) }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { self.window.setFullScreenTransition(false) }
+    func windowDidFailToExitFullScreen(_ window: NSWindow) { self.window.setFullScreenTransition(false) }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        NSApp.terminate(nil)
+        return false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        window.deminiaturize(nil)
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(textView)
+        return false
+    }
+
+    func applicationShouldSaveApplicationState(_ app: NSApplication) -> Bool { false }
+    func applicationShouldRestoreApplicationState(_ app: NSApplication) -> Bool { false }
+
+    @objc private func showAbout(_ sender: Any?) {
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .credits: NSAttributedString(string: L10n.text("credits"))
+        ])
+    }
+}

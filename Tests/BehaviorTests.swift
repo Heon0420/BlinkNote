@@ -1,0 +1,310 @@
+import AppKit
+
+@main
+@MainActor
+struct BehaviorTests {
+    static let firstText = "첫 메모 📝\n한글과 English\n\"literal\" -- text\t123"
+    static let secondText = "두 번째 제목\n저장 버튼을 누르지 않은 내용"
+
+    static func check(_ condition: Bool, _ description: String) {
+        guard condition else {
+            print("FAIL: \(description)")
+            exit(1)
+        }
+        print("PASS: \(description)")
+    }
+
+    static func edit(_ editor: ScratchTextView, text: String) {
+        let undo = editor.undoManager!
+        undo.groupsByEvent = false
+        undo.beginUndoGrouping()
+        editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        editor.breakUndoCoalescing()
+        undo.endUndoGrouping()
+    }
+
+    static func buttons(in view: NSView) -> [NSButton] {
+        (view as? NSButton).map { [$0] } ?? view.subviews.flatMap { buttons(in: $0) }
+    }
+
+    static func makeApp(_ store: NoteStore) -> AppDelegate {
+        let delegate = AppDelegate(store: store)
+        delegate.buildMenu()
+        delegate.buildWindow()
+        return delegate
+    }
+
+    static func checkCloseUndo(in directory: URL) throws {
+        let store = NoteStore(url: directory.appendingPathComponent("CloseUndo/Notes.json"))
+        let app = makeApp(store)
+        let first = app.notebook.selectedID
+        edit(app.textView, text: "첫 번째")
+        app.newTab(nil)
+        let second = app.notebook.selectedID
+        edit(app.textView, text: "두 번째")
+        app.confirmationHandler = { true }
+        app.closeTab(nil)
+        let editMenu = NSApp.mainMenu!.items[2].submenu!
+        let undo = editMenu.items.first { $0.keyEquivalent == "z" && $0.keyEquivalentModifierMask == .command }!
+        check(NSApp.sendAction(undo.action!, to: undo.target, from: undo), "Command-Z menu action dispatches")
+        check(app.notebook.notes.map(\.id) == [first, second] && app.textView.string == "두 번째",
+              "Command-Z reopens a closed tab with its text and position")
+        check(try store.load().selectedID == second, "Reopened tab is autosaved")
+        app.redoAction(nil)
+        check(app.notebook.notes.map(\.id) == [first], "Redo re-closes the reopened tab")
+        app.closeTab(nil)
+        app.undoAction(nil)
+        app.undoAction(nil)
+        check(app.notebook.notes.map(\.id) == [first, second], "Repeated undo restores both tabs and removes the temporary blank tab")
+
+        app.closeTab(nil)
+        edit(app.textView, text: "편집 내용")
+        app.undoAction(nil)
+        check(app.notebook.notes.map(\.id) == [first] && app.textView.string == "첫 번째",
+              "An edit after closing a tab is undone before reopening the tab")
+        app.reopenClosedTab(nil)
+        check(app.notebook.selectedID == second, "The reopen shortcut is available after text changes")
+    }
+
+    static func checkLanguages() {
+        for (input, expected) in [("ko-KR", "ko"), ("zh-CN", "zh-Hans"), ("zh-TW", "zh-Hant"),
+                                  ("zh-Hant-HK", "zh-Hant"), ("zh-Hans-HK", "zh-Hans"),
+                                  ("ja-JP", "ja"), ("es-MX", "es"), ("fr-FR", "en")] {
+            check(L10n.resolve(selected: nil, system: input) == expected, "System language \(input) resolves to \(expected)")
+        }
+        check(L10n.resolve(selected: "es", system: "ko-KR") == "es", "Explicit language selection overrides the system language")
+        check(Set(L10n.options.map { L10n.text("reopen_tab", language: $0.code) }).count == 6,
+              "Every shipped localization provides its own reopen label")
+    }
+
+    static func delayedMouseDown(on tab: NoteTab, window: NSWindow) {
+        let event = NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                      windowNumber: window.windowNumber, context: nil,
+                                      eventNumber: 0, clickCount: 1, pressure: 1)!
+        tab.mouseDown(with: event)
+    }
+
+    static func checkDelayedClickAfterClose(in directory: URL) throws {
+        let store = NoteStore(url: directory.appendingPathComponent("ClosingTabs/Notes.json"))
+        let delegate = makeApp(store)
+        edit(delegate.textView, text: "남아 있을 메모")
+        let remainingID = delegate.notebook.selectedID
+        delegate.newTab(nil)
+        let closing = delegate.tabShelf.subviews.compactMap { $0 as? NoteTab }.first { $0.isSelected }!
+        closing.closeButton.performClick(nil)
+        delayedMouseDown(on: closing, window: delegate.window)
+        closing.titleButton.performClick(nil)
+        check(delegate.notebook.notes.map(\.id) == [remainingID] && delegate.textView.string == "남아 있을 메모",
+              "A delayed mouse click on a closed tab leaves the surviving editor intact")
+        check(try store.load().selectedID == remainingID, "A delayed click cannot persist an invalid selected tab")
+    }
+
+    static func checkOverflow(in directory: URL) throws {
+        let store = NoteStore(url: directory.appendingPathComponent("TabShelf/Notes.json"))
+        var notebook = Notebook()
+        notebook.notes = (1...6).map { Note(text: "탭 \($0)\n본문 \($0)") }
+        notebook.selectedID = notebook.notes.last!.id
+        try store.save(notebook)
+        let delegate = makeApp(store)
+        let shelf = delegate.tabShelf
+        let window = delegate.window!
+        let content = window.contentView!
+        window.setContentSize(NSSize(width: 440, height: 320))
+        content.layoutSubtreeIfNeeded()
+        let visible = shelf.subviews.compactMap { $0 as? NoteTab }
+        let overflow = buttons(in: shelf).first { $0.identifier?.rawValue == "hiddenTabs" }!
+        check(!overflow.isHidden && overflow.title == "+4" && visible.count == 2,
+              "Narrow windows use an overflow stack with an accurate count")
+        check(!shelf.subviews.contains { $0 is NSScrollView } && visible.allSatisfy { $0.frame.maxX < overflow.frame.minX },
+              "Visible tabs stay in a single row with no horizontal scroll view")
+        check(visible.contains { $0.isSelected && $0.titleButton.title == "탭 6" },
+              "The selected tab stays visible when the window narrows")
+        check(visible.allSatisfy { $0.closeButton.frame.maxX <= $0.bounds.maxX && $0.closeButton.frame.minX > $0.titleButton.frame.maxX },
+              "Narrow tabs keep their title and close button within bounds")
+
+        let list = shelf.makeOverflowController()!.view
+        let hiddenTabs = buttons(in: list).filter { !$0.title.isEmpty }
+        check(hiddenTabs.map(\.title) == ["탭 1", "탭 2", "탭 3", "탭 4"], "The popover contains the hidden tabs in notebook order")
+        hiddenTabs[1].performClick(nil)
+        check(delegate.textView.string == "탭 2\n본문 2" && !shelf.hiddenIDs.contains(notebook.notes[1].id),
+              "Choosing a hidden tab opens its note and reveals the tab in the strip")
+        let newList = shelf.makeOverflowController()!.view
+        let hiddenClose = buttons(in: newList).first { $0.toolTip == "‘탭 6’ 탭 닫기" }!
+        let closingHiddenRow = hiddenClose.superview as! NoteTab
+        delegate.confirmationHandler = { true }
+        hiddenClose.performClick(nil)
+        delayedMouseDown(on: closingHiddenRow, window: window)
+        check(delegate.textView.string == "탭 2\n본문 2", "A delayed click from an obsolete popover row is ignored")
+        check(try store.load().notes.map(\.title) == ["탭 1", "탭 2", "탭 3", "탭 4", "탭 5"],
+              "A hidden tab can be confirmed and closed without closing the active tab")
+        window.setContentSize(NSSize(width: 840, height: 320))
+        content.layoutSubtreeIfNeeded()
+        check(overflow.isHidden && shelf.hiddenIDs.isEmpty && shelf.subviews.compactMap { $0 as? NoteTab }.count == 5,
+              "Widening the app reveals all tabs and removes the stack button")
+    }
+
+    static func checkWindowRestore(_ window: NoteWindow) {
+        let display = NSRect(x: -1440, y: 0, width: 1440, height: 960)
+        let desktop = NSRect(x: -1440, y: 48, width: 1440, height: 888)
+        let initial = NSRect(x: -1100, y: 240, width: 701, height: 503)
+        var placement = WindowPlacement()
+        placement.observe(initial, desktop: desktop, display: display)
+        let snapped = desktop.insetBy(dx: 8, dy: 8)
+        placement.observe(snapped, desktop: desktop, display: display)
+        check(placement.zoomTarget(desktop: desktop) == initial, "Restore command remembers a custom window size and position after desktop tiling")
+        let start = NSPoint(x: snapped.midX, y: snapped.maxY - 14)
+        placement.beginDrag(frame: snapped, pointer: start)
+        check(placement.restoreDuringDrag(frame: snapped, pointer: start, desktop: desktop) == nil,
+              "A click without dragging does not restore the window")
+        let dragged = snapped.offsetBy(dx: 60, dy: -70)
+        let pointer = NSPoint(x: start.x + 60, y: start.y - 70)
+        let restored = placement.restoreDuringDrag(frame: dragged, pointer: pointer, desktop: desktop)
+        check(restored?.size == initial.size && restored?.midX == pointer.x && restored?.maxY == pointer.y + 14,
+              "Dragging a filled window restores its size under the pointer")
+        check(placement.restoreDuringDrag(frame: dragged, pointer: pointer, desktop: desktop) == nil,
+              "The drag restores at most once")
+        placement.beginDrag(frame: snapped, pointer: start)
+        check(placement.restoreDuringDrag(frame: initial, pointer: pointer, desktop: desktop) == nil,
+              "The fallback leaves the operating system's own restore alone")
+        placement.observe(initial, desktop: desktop, display: display)
+        let half = NSRect(x: desktop.minX, y: desktop.minY, width: desktop.width / 2, height: desktop.height)
+        placement.observe(half, desktop: desktop, display: display)
+        placement.beginDrag(frame: half, pointer: start)
+        check(placement.restoreDuringDrag(frame: half.offsetBy(dx: 0, dy: -70), pointer: pointer, desktop: desktop) == nil,
+              "Dragging a window that only fills half of the desktop keeps its size")
+
+        if let screen = window.screen ?? NSScreen.main {
+            let visible = screen.visibleFrame
+            let custom = NSRect(x: visible.minX + 24, y: visible.minY + 32, width: 613, height: 389)
+            window.setFrame(custom, display: false)
+            window.updatePlacement()
+            let item = NSApp.windowsMenu!.items.first { $0.action == #selector(NSWindow.zoom(_:)) }!
+            check(NSApp.sendAction(item.action!, to: window, from: item) && window.frame == visible,
+                  "Window menu zoom action fills a real AppKit window")
+            check(NSApp.sendAction(item.action!, to: window, from: item) && window.frame == custom,
+                  "Repeating the Window menu action restores the real window rectangle")
+            window.setFrame(visible.insetBy(dx: 8, dy: 8), display: true)
+            window.zoom(nil)
+            check(window.frame == custom, "A real window filled by an external frame change also restores its prior rectangle")
+            window.setFrame(visible, display: true)
+            let titleGrip = NSPoint(x: visible.midX, y: visible.maxY - 14)
+            window.beginWindowDrag(at: titleGrip)
+            window.setFrameOrigin(NSPoint(x: visible.minX, y: visible.minY - 75))
+            window.updatePlacement(allowDragRestore: true, pointer: NSPoint(x: titleGrip.x, y: titleGrip.y - 75))
+            check(window.frame.size == custom.size && window.frame.maxY == visible.maxY - 75,
+                  "A real AppKit window follows the drag fallback and restores its custom size")
+        }
+    }
+
+    static func main() throws {
+        UserDefaults.standard.register(defaults: [L10n.preferenceKey: "ko"])
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        let arguments = CommandLine.arguments
+        if arguments.count == 3 {
+            let directory = URL(fileURLWithPath: arguments[2])
+            let store = NoteStore(url: directory.appendingPathComponent("Notes.json"))
+            let delegate = makeApp(store)
+            if arguments[1] == "--writer" {
+                edit(delegate.textView, text: firstText)
+                delegate.newTab(nil)
+                edit(delegate.textView, text: secondText)
+                guard delegate.storageError == nil else { exit(1) }
+                // Wait for SIGKILL. Deliberately skip quit handlers and export.
+                try Data().write(to: directory.appendingPathComponent("ready"))
+                Thread.sleep(forTimeInterval: 15)
+                exit(1)
+            }
+            check(delegate.notebook.notes.map(\.text) == [firstText, secondText], "SIGKILL followed by fresh process restores both unsaved-to-TXT tabs")
+            check(delegate.notebook.selectedIndex == 1 && delegate.textView.string == secondText, "Reopen selects the last tab and restores its editor")
+            check(buttons(in: delegate.window.contentView!).contains { $0.title == "두 번째 제목" && $0.state == .on }, "Restored selected tab displays the first line")
+            return
+        }
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = NoteStore(url: directory.appendingPathComponent("Notebook/Notes.json"))
+        let delegate = makeApp(store)
+        checkWindowRestore(delegate.window)
+        check(delegate.storageError == nil && delegate.textView.string.isEmpty, "First launch starts with a blank tab")
+        check(!delegate.textView.isRichText && !delegate.textView.importsGraphics, "Editing stays plain text")
+        edit(delegate.textView, text: firstText)
+        check(try store.load().selectedNote.text == firstText, "Editing writes Unicode and newlines to disk before any quit callback")
+        let firstButton = buttons(in: delegate.window.contentView!).first { $0.title == "첫 메모 📝" }
+        check(firstButton != nil, "First-line title updates immediately in its tab button")
+        check(Note(text: "\n  second line").title == "second line", "Leading blank lines do not hide the first written title")
+        check(Note(text: " \n\t").title == "새 메모", "Blank note uses the default title")
+        check(Note(text: "가/나:다\n별도 줄").exportName == "가-나-다.txt", "Proposed filename is safe and uses the first line")
+
+        let firstID = delegate.notebook.selectedID
+        delegate.newTab(nil)
+        let secondID = delegate.notebook.selectedID
+        check(firstID != secondID && delegate.textView.string.isEmpty, "New tab leaves the old one intact and supplies a blank editor")
+        edit(delegate.textView, text: secondText)
+        let export = directory.appendingPathComponent(delegate.notebook.selectedNote.exportName)
+        try AppDelegate.writeText(delegate.notebook.selectedNote.text, to: export)
+        check(try Data(contentsOf: export) == Data(secondText.utf8), "Export has exact UTF-8 text from only the current tab")
+        try delegate.panel(self, validate: export)
+        check((try? delegate.panel(self, validate: export.deletingPathExtension().appendingPathExtension("rtf"))) == nil,
+              "Save panel validator rejects non-TXT names")
+        let tabButton = buttons(in: delegate.window.contentView!).first { $0.title == "첫 메모 📝" }!
+        tabButton.performClick(nil)
+        check(delegate.notebook.selectedID == firstID && delegate.textView.string == firstText, "Tab button selects its own editor")
+        check(try store.load().selectedID == firstID, "Tab selection is persisted")
+        edit(delegate.textView, text: "바뀐 제목")
+        delegate.selectTab(at: 1)
+        check(delegate.textView.string == secondText, "Switching tabs preserves independent editor content")
+        delegate.selectTab(at: 0)
+        delegate.textView.undoManager?.undo()
+        check(delegate.textView.string == firstText, "Undo is isolated to the tab where the edit occurred")
+        check(try store.load().selectedNote.text == firstText, "Undo survives tab switching and is itself autosaved")
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        delegate.copyContents(to: pasteboard)
+        check(pasteboard.string(forType: .string) == firstText, "Copy all copies the current tab only")
+
+        delegate.confirmationHandler = { false }
+        delegate.closeTab(nil)
+        check(delegate.notebook.notes.count == 2, "Cancelling tab close retains the note")
+        delegate.confirmationHandler = { true }
+        let undo = delegate.textView.undoManager!
+        undo.beginUndoGrouping()
+        delegate.clearNote(nil)
+        undo.endUndoGrouping()
+        check(try store.load().selectedNote.text.isEmpty, "Clearing persists the empty text")
+        undo.undo()
+        check(try store.load().selectedNote.text == firstText, "Clear can be undone and restored on disk")
+        delegate.selectTab(at: 1)
+        let activeEditor = delegate.textView!
+        let firstTab = tabButton.superview as! NoteTab
+        check(firstTab.closeButton.frame.minX > firstTab.titleButton.frame.maxX, "Each close button is at the right edge of its own tab")
+        delegate.confirmationHandler = { false }
+        firstTab.closeButton.performClick(nil)
+        check(try store.load().notes.count == 2 && delegate.textView === activeEditor,
+              "Cancelling an inactive tab's close preserves both tabs and active editor")
+        delegate.confirmationHandler = { true }
+        firstTab.closeButton.performClick(nil)
+        check(try store.load().notes.map(\.id) == [secondID], "Inactive tab close button removes only its own note from disk")
+        check(delegate.notebook.selectedID == secondID && delegate.textView === activeEditor && activeEditor.string == secondText,
+              "Closing an inactive tab preserves the active note and editor instance")
+        delegate.closeTab(nil)
+        check(try store.load().notes.count == 1 && delegate.textView.string.isEmpty, "Closing the last tab leaves a blank editor")
+        check(delegate.applicationShouldTerminate(app) == .terminateNow, "Quit is permitted after successful saving")
+
+        try Data("invalid JSON".utf8).write(to: store.url)
+        let corrupt = makeApp(store)
+        check(corrupt.storageError != nil, "Unreadable saved state reports an error")
+        edit(corrupt.textView, text: "보존 테스트")
+        check(try Data(contentsOf: store.url) == Data("invalid JSON".utf8), "Editing after a load error does not overwrite the existing file")
+
+        try checkDelayedClickAfterClose(in: directory)
+        try checkOverflow(in: directory)
+        try checkCloseUndo(in: directory)
+        checkLanguages()
+
+        let menu = app.mainMenu!.items[1].submenu!
+        check(menu.items.contains { $0.keyEquivalent == "s" && $0.action == #selector(AppDelegate.saveText(_:)) }, "Cmd+S is connected to the export action")
+        check(menu.items.contains { $0.keyEquivalent == "t" && $0.action == #selector(AppDelegate.newTab(_:)) }, "Cmd+T is connected to the new-tab action")
+    }
+}

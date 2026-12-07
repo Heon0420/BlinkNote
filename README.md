@@ -1,0 +1,41 @@
+# BlinkNote
+
+A lightweight macOS scratchpad for quick notes. Write in tabs, let BlinkNote save your work locally, and export any note as plain text.
+
+## Highlights
+
+- Capture notes in tabs. Each tab takes its title from the first line of the note.
+- Close a tab with **⌘W** and bring it back with **⌘Z**. **⇧⌘T** reopens a closed tab even after you’ve edited another note. Closed-tab history is kept for the current session.
+- Export the current note as UTF-8 text with **⌘S**.
+- Use English, Korean, Simplified or Traditional Chinese, Japanese, or Spanish. The first launch follows the system’s primary language and falls back to English. To override it, choose **BlinkNote → Settings…** (⌘,), select a language, save, then reopen the app.
+
+## Install
+
+Requires macOS 13 or later on an Apple Silicon Mac.
+
+1. Open the DMG attached to the GitHub Release.
+2. Drag **BlinkNote** to **Applications**.
+3. Open **BlinkNote** from Applications and eject the installer.
+
+If you’re upgrading from 잠깐 메모, quit it before opening BlinkNote. BlinkNote reads the existing local notes at `~/Library/Application Support/local.jottemp.scratchpad/Notes.json`.
+
+The current DMG is locally signed and has no Apple notarization. For a public download, sign with a Developer ID and notarize the disk image using Apple’s [distribution guide](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution).
+
+## Build from source
+
+Use an Apple Silicon Mac with Apple Command Line Tools and Swift 6.
+
+```sh
+./build.command
+./test.command
+```
+
+The app is written to `build/BlinkNote.app`. To reproduce the drag-to-install disk image, use Python 3.9+ and install the pinned packaging tools in a virtual environment.
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -r Packaging/requirements.txt
+BLINKNOTE_DMGBUILD="$PWD/.venv/bin/dmgbuild" ./package-dmg.command
+```
+
+The disk image is written to `dist/`. If you have a Developer ID Application identity, set `BLINKNOTE_DEVELOPER_ID` before building. Rebuild the app before packaging to pick up that signature. For public distribution, follow Apple’s guide to sign, submit, and staple the finished DMG.
