@@ -16,8 +16,6 @@
 
 ![BlinkNote](banner.png)
 
-**Just a note. Nothing more.**
-
 Sometimes, you just need to jot something down.
 
 Full-featured note-taking apps can feel unnecessarily complex when all you need is a quick note. BlinkNote is a minimal, lightweight macOS scratchpad designed for those moments.
