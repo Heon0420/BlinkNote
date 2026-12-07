@@ -1,5 +1,7 @@
 # BlinkNote
 
+![BlinkNote](banner.png)
+
 A lightweight macOS scratchpad for quick notes. Write in tabs, let BlinkNote save your work locally, and export any note as plain text.
 
 ## Highlights
