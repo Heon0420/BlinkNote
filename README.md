@@ -2,7 +2,25 @@
 
 ![BlinkNote](banner.png)
 
-A lightweight macOS scratchpad for quick notes. Write in tabs, let BlinkNote save your work locally, and export any note as plain text.
+**Just a note. Nothing more.**
+
+Sometimes, you just need to jot something down.
+
+Full-featured note-taking apps can feel unnecessarily complex when all you need is a quick note. BlinkNote is a minimal, lightweight macOS scratchpad designed for those moments.
+
+No unnecessary features. Just a simple place to write.
+
+### Features
+
+- Minimal and intuitive interface
+- Tabbed notes
+- Local autosave
+- Closed-tab recovery
+
+### Platform
+
+- macOS
+- Apple Silicon
 
 ## Highlights
 
