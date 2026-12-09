@@ -22,6 +22,11 @@ Full-featured note-taking apps can feel unnecessarily complex when all you need 
 
 No unnecessary features. Just a simple place to write.
 
+## What’s new
+
+- Check for updates from the BlinkNote menu. Enable **Install Updates Automatically** to receive future updates in the background.
+- **⌘W** closes the window and keeps your tabs. Use **⌥⌘W** to close the current tab.
+
 ### Features
 
 - Minimal and intuitive interface
