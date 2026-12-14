@@ -69,8 +69,8 @@ The current DMG is locally signed and has no Apple notarization. For a public do
 Use an Apple Silicon Mac with Apple Command Line Tools and Swift 6.
 
 ```sh
-./build.command
-./test.command
+bash build.command
+bash test.command
 ```
 
 The app is written to `build/BlinkNote.app`. To reproduce the drag-to-install disk image, use Python 3.9+ and install the pinned packaging tools in a virtual environment.
@@ -78,7 +78,7 @@ The app is written to `build/BlinkNote.app`. To reproduce the drag-to-install di
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install -r Packaging/requirements.txt
-BLINKNOTE_DMGBUILD="$PWD/.venv/bin/dmgbuild" ./package-dmg.command
+BLINKNOTE_DMGBUILD="$PWD/.venv/bin/dmgbuild" bash package-dmg.command
 ```
 
 The disk image is written to `dist/`. If you have a Developer ID Application identity, set `BLINKNOTE_DEVELOPER_ID` before building. Rebuild the app before packaging to pick up that signature. For public distribution, follow Apple’s guide to sign, submit, and staple the finished DMG.
