@@ -1,8 +1,16 @@
 import Foundation
 
+struct FormatSpan: Codable, Equatable {
+    let location: Int
+    let length: Int
+    let bold: Bool
+    let underline: Bool
+}
+
 struct Note: Codable, Identifiable {
     let id: UUID
     var text: String
+    var formatting: [FormatSpan]?
 
     init(text: String = "") {
         id = UUID()
@@ -11,7 +19,8 @@ struct Note: Codable, Identifiable {
 
     var title: String {
         let content = text.drop(while: \.isWhitespace)
-        let firstLine = content.prefix(while: { !$0.isNewline }).trimmingCharacters(in: .whitespaces)
+        var firstLine = content.prefix(while: { !$0.isNewline }).trimmingCharacters(in: .whitespaces)
+        if firstLine.hasPrefix("☐ ") || firstLine.hasPrefix("☑ ") { firstLine = String(firstLine.dropFirst(2)) }
         guard !firstLine.isEmpty else { return L10n.text("untitled") }
         let shortened = String(firstLine.prefix(72))
         return shortened == firstLine ? shortened : shortened + "…"

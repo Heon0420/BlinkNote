@@ -14,6 +14,7 @@ final class TabShelf: NSView {
     private(set) var hiddenIDs: [UUID] = []
     var onSelect: ((UUID) -> Void)?
     var onClose: ((UUID) -> Void)?
+    var onMove: ((UUID, UUID, Bool) -> Void)?
 
     init() {
         super.init(frame: .zero)
@@ -81,7 +82,7 @@ final class TabShelf: NSView {
         let width = min(NoteTab.size.width, floor((rowWidth - CGFloat(count - 1) * spacing) / CGFloat(count)))
         var x = inset
         for note in visible {
-            let tab = tabs[note.id] ?? makeTab(note)
+            let tab = tabs[note.id] ?? makeTab(note, surface: self, vertical: false)
             tabs[note.id] = tab
             let oldX = tab.frame.minX
             let wasVisible = tab.superview != nil
@@ -109,15 +110,37 @@ final class TabShelf: NSView {
         if popover.isShown, hiddenIDs != oldHiddenIDs { updateOverflowContent() }
     }
 
-    private func makeTab(_ note: Note) -> NoteTab {
+    private func makeTab(_ note: Note, surface: NSView, vertical: Bool) -> NoteTab {
         let id = note.id
-        return NoteTab(title: note.title, onSelect: { [weak self] in
+        let tab = NoteTab(title: note.title, onSelect: { [weak self] in
             self?.popover.close()
             self?.onSelect?(id)
         }, onClose: { [weak self] in
             self?.popover.close()
             self?.onClose?(id)
         })
+        tab.noteID = id
+        tab.titleButton.trackTabDrag = { [weak self, weak surface] point, dropped in
+            guard let self, let surface else { return }
+            self.trackReorder(id: id, point: point, on: surface, vertical: vertical, dropped: dropped)
+        }
+        return tab
+    }
+
+    private func trackReorder(id: UUID, point: NSPoint, on surface: NSView, vertical: Bool, dropped: Bool) {
+        let local = surface.convert(point, from: nil)
+        let visible = surface.visibleRect
+        let candidates = surface.subviews.compactMap { $0 as? NoteTab }.filter { !$0.isClosing }
+        for tab in candidates { if tab.dropEdge != nil { tab.dropEdge = nil } }
+        guard visible.contains(local),
+              let target = candidates.first(where: { $0.frame.insetBy(dx: -2, dy: -2).contains(local) }),
+              let anchor = target.noteID, anchor != id else { return }
+        let after = vertical ? local.y >= target.frame.midY : local.x >= target.frame.midX
+        if dropped {
+            onMove?(id, anchor, after)
+        } else {
+            target.dropEdge = vertical ? (after ? .minY : .maxY) : (after ? .maxX : .minX)
+        }
     }
 
     @objc func toggleOverflow(_ sender: Any?) {
@@ -162,7 +185,7 @@ final class TabShelf: NSView {
         scroll.autohidesScrollers = true
         let list = FlippedTabList(frame: NSRect(x: 0, y: 0, width: width, height: listHeight))
         for (index, note) in items.enumerated() {
-            let row = makeTab(note)
+            let row = makeTab(note, surface: list, vertical: true)
             row.setFrameOrigin(NSPoint(x: 8, y: CGFloat(index) * lineHeight))
             row.setFrameSize(NSSize(width: width - 24, height: NoteTab.size.height))
             list.addSubview(row)

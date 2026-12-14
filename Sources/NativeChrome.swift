@@ -49,9 +49,32 @@ final class ChromeRule: NSView {
     }
 }
 
+final class TabTitleButton: NSButton {
+    var trackTabDrag: ((NSPoint, Bool) -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled, let trackTabDrag else { super.mouseDown(with: event); return }
+        let initial = event.locationInWindow
+        var dragging = false
+        while let next = NSApp.nextEvent(matching: [.leftMouseDragged, .leftMouseUp],
+                                         until: .distantFuture, inMode: .eventTracking, dequeue: true) {
+            let point = next.locationInWindow
+            if next.type == .leftMouseUp {
+                if dragging { trackTabDrag(point, true) }
+                else if bounds.contains(convert(point, from: nil)) { performClick(nil) }
+                return
+            }
+            if !dragging { dragging = hypot(point.x - initial.x, point.y - initial.y) >= 5 }
+            if dragging { trackTabDrag(point, false) }
+        }
+    }
+}
+
 final class NoteTab: NSView {
     static let size = NSSize(width: 148, height: 32)
-    let titleButton = NSButton(title: "", target: nil, action: nil)
+    let titleButton = TabTitleButton(frame: .zero)
+    var noteID: UUID?
+    var dropEdge: NSRectEdge? { didSet { needsDisplay = true } }
     let closeButton = NSButton(title: "", target: nil, action: nil)
     private let onSelect: () -> Void
     private let onClose: () -> Void
@@ -161,6 +184,17 @@ final class NoteTab: NSView {
         let fill = isSelected ? accent.withAlphaComponent(0.16) : NSColor.labelColor.withAlphaComponent(hovering ? 0.105 : 0.042)
         fill.setFill()
         shape.fill()
+        if let dropEdge {
+            let line: NSRect
+            switch dropEdge {
+            case .minX: line = NSRect(x: 0, y: 4, width: 3, height: bounds.height - 8)
+            case .maxX: line = NSRect(x: bounds.width - 3, y: 4, width: 3, height: bounds.height - 8)
+            case .maxY: line = NSRect(x: 5, y: bounds.height - 3, width: bounds.width - 10, height: 3)
+            default: line = NSRect(x: 5, y: 0, width: bounds.width - 10, height: 3)
+            }
+            accent.setFill()
+            NSBezierPath(roundedRect: line, xRadius: 1.5, yRadius: 1.5).fill()
+        }
         if isSelected {
             let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
             accent.withAlphaComponent(highContrast ? 0.85 : 0.46).setStroke()

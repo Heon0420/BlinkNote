@@ -1,14 +1,8 @@
 import AppKit
+#if !BLINKNOTE_TESTS
+import Sparkle
+#endif
 import UniformTypeIdentifiers
-
-/// Standard AppKit editing and Korean input, with plain-text paste only.
-final class ScratchTextView: NSTextView {
-    let noteUndoManager = UndoManager()
-
-    override func paste(_ sender: Any?) {
-        pasteAsPlainText(sender)
-    }
-}
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate, NSOpenSavePanelDelegate, NSMenuItemValidation {
@@ -45,6 +39,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                                                name: Notification.Name.NSUndoManagerDidRedoChange, object: nil)
     }
 
+    #if !BLINKNOTE_TESTS
+    private lazy var updaterController = SPUStandardUpdaterController(
+        startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil
+    )
+
+    @objc private func toggleAutomaticUpdates(_ sender: Any?) {
+        let updater = updaterController.updater
+        updater.automaticallyDownloadsUpdates = !updater.automaticallyDownloadsUpdates
+    }
+    #endif
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu()
         buildWindow()
@@ -77,6 +82,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let tabBar = ChromeSurface(tint: 0.075)
         tabShelf.onSelect = { [weak self] in self?.selectTab(id: $0) }
         tabShelf.onClose = { [weak self] in self?.closeTab(id: $0) }
+        tabShelf.onMove = { [weak self] id, anchor, after in
+            self?.moveTab(id, relativeTo: anchor, after: after)
+        }
         tabBar.addSubview(tabShelf)
 
         let addTab = tabControl("plus", label: L10n.text("new_tab"), action: #selector(newTab(_:)))
@@ -188,7 +196,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         scrollView.backgroundColor = .textBackgroundColor
 
         let textView = ScratchTextView(frame: NSRect(x: 0, y: 0, width: 680, height: 430))
-        textView.isRichText = false
+        textView.isRichText = true
+        textView.usesFontPanel = false
         textView.importsGraphics = false
         textView.isEditable = true
         textView.isSelectable = true
@@ -217,7 +226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         textView.textContainer?.containerSize = NSSize(width: 640, height: CGFloat.greatestFiniteMagnitude)
         textView.textContainer?.widthTracksTextView = true
         textView.setAccessibilityLabel(L10n.text("editor_label"))
-        textView.string = note.text
+        textView.load(note)
         textView.delegate = self
         scrollView.documentView = textView
         return scrollView
@@ -240,6 +249,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         window.makeFirstResponder(textView)
         tabShelf.update(notes: notebook.notes, selectedID: notebook.selectedID, animated: animated)
         if animated { NoteMotion.switchEditor(scrollView) }
+    }
+
+    func moveTab(_ id: UUID, relativeTo anchor: UUID, after: Bool) {
+        guard id != anchor, let from = notebook.notes.firstIndex(where: { $0.id == id }),
+              let target = notebook.notes.firstIndex(where: { $0.id == anchor }) else { return }
+        let insertion = target + (after ? 1 : 0) - (from < target ? 1 : 0)
+        guard from != insertion else { return }
+        let moved = notebook.notes.remove(at: from)
+        notebook.notes.insert(moved, at: insertion)
+        tabShelf.update(notes: notebook.notes, selectedID: notebook.selectedID, animated: true)
+        persist()
     }
 
     func selectTab(at index: Int) {
@@ -391,10 +411,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
     private func updateCurrentText(_ text: String) {
         let index = notebook.selectedIndex
-        guard !notebook.notes[index].text.utf8.elementsEqual(text.utf8) else { return }
+        let formatting = textView.savedFormatting()
+        let changed = !notebook.notes[index].text.utf8.elementsEqual(text.utf8)
+        guard changed || notebook.notes[index].formatting != formatting else { return }
         preferTabUndo = false
         notebook.notes[index].text = text
-        tabShelf.updateTitle(for: notebook.notes[index])
+        notebook.notes[index].formatting = formatting
+        if changed { tabShelf.updateTitle(for: notebook.notes[index]) }
         persist()
     }
 
@@ -461,6 +484,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        #if !BLINKNOTE_TESTS
+        if menuItem.action == #selector(toggleAutomaticUpdates(_:)) {
+            let updater = updaterController.updater
+            menuItem.state = updater.automaticallyDownloadsUpdates ? .on : .off
+            return updater.automaticallyChecksForUpdates
+        }
+        #endif
         switch menuItem.action {
         case #selector(showHiddenTabs(_:)): return !tabShelf.hiddenIDs.isEmpty
         case #selector(reopenClosedTab(_:)): return tabUndo.canUndo
@@ -477,6 +507,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         bar.addItem(appItem)
         let appMenu = NSMenu()
         appItem.submenu = appMenu
+        #if !BLINKNOTE_TESTS
+        appMenu.addItem(withTitle: L10n.text("check_updates"), action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent: "").target = updaterController
+        appMenu.addItem(withTitle: L10n.text("auto_updates"), action: #selector(toggleAutomaticUpdates(_:)), keyEquivalent: "").target = self
+        appMenu.addItem(.separator())
+        #endif
         appMenu.addItem(withTitle: L10n.text("about"), action: #selector(showAbout(_:)), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: L10n.text("settings"), action: #selector(showLanguageSettings(_:)), keyEquivalent: ",").target = self
         appMenu.addItem(.separator())
@@ -493,7 +528,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         bar.addItem(noteItem)
         noteMenu.addItem(withTitle: L10n.text("new_note_tab"), action: #selector(newTab(_:)), keyEquivalent: "n").target = self
         noteMenu.addItem(withTitle: L10n.text("new_tab"), action: #selector(newTab(_:)), keyEquivalent: "t").target = self
-        noteMenu.addItem(withTitle: L10n.text("close_tab"), action: #selector(closeTab(_:)), keyEquivalent: "w").target = self
+        let closeTabItem = noteMenu.addItem(withTitle: L10n.text("close_tab"), action: #selector(closeTab(_:)), keyEquivalent: "w")
+        closeTabItem.keyEquivalentModifierMask = [.command, .option]
+        closeTabItem.target = self
         let reopen = noteMenu.addItem(withTitle: L10n.text("reopen_tab"), action: #selector(reopenClosedTab(_:)), keyEquivalent: "t")
         reopen.keyEquivalentModifierMask = [.command, .shift]
         reopen.target = self
@@ -523,15 +560,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         editMenu.addItem(withTitle: L10n.text("paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(withTitle: L10n.text("select_all"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
 
+        let formatMenu = NSMenu(title: L10n.text("format"))
+        let formatItem = NSMenuItem(title: L10n.text("format"), action: nil, keyEquivalent: "")
+        formatItem.submenu = formatMenu
+        bar.addItem(formatItem)
+        formatMenu.addItem(withTitle: L10n.text("bold"), action: #selector(toggleBold(_:)), keyEquivalent: "b").target = self
+        formatMenu.addItem(withTitle: L10n.text("underline"), action: #selector(toggleUnderline(_:)), keyEquivalent: "u").target = self
+        let checklist = formatMenu.addItem(withTitle: L10n.text("checklist"), action: #selector(toggleChecklist(_:)), keyEquivalent: "l")
+        checklist.target = self
+        checklist.keyEquivalentModifierMask = [.command, .shift]
+
         let windowMenu = NSMenu(title: L10n.text("window"))
         let windowItem = NSMenuItem(title: L10n.text("window"), action: nil, keyEquivalent: "")
         windowItem.submenu = windowMenu
         bar.addItem(windowItem)
         windowMenu.addItem(withTitle: L10n.text("minimize"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windowMenu.addItem(withTitle: L10n.text("zoom"), action: #selector(NSWindow.zoom(_:)), keyEquivalent: "")
+        windowMenu.addItem(withTitle: L10n.text("close_window"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         NSApp.windowsMenu = windowMenu
         NSApp.mainMenu = bar
     }
+
+    @objc func toggleBold(_ sender: Any?) { textView?.toggleStyle(bold: true) }
+    @objc func toggleUnderline(_ sender: Any?) { textView?.toggleStyle(bold: false) }
+    @objc func toggleChecklist(_ sender: Any?) { textView?.toggleChecklist() }
 
     @objc private func showLanguageSettings(_ sender: Any?) {
         guard window.attachedSheet == nil else { return }
@@ -631,8 +683,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     func windowDidFailToExitFullScreen(_ window: NSWindow) { self.window.setFullScreenTransition(false) }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        NSApp.terminate(nil)
-        return false
+        if textView != nil { finishEditing() }
+        return true
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
