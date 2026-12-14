@@ -61,3 +61,10 @@
 "restart_language" = "El idioma cambiará al volver a abrir la app";
 "restart_detail" = "Cierra y vuelve a abrir BlinkNote para aplicar el idioma elegido.";
 "settings" = "Ajustes…";
+"check_updates" = "Buscar actualizaciones…";
+"auto_updates" = "Instalar actualizaciones automáticamente";
+"close_window" = "Cerrar ventana";
+"format" = "Formato";
+"bold" = "Negrita";
+"underline" = "Subrayado";
+"checklist" = "Lista de tareas";

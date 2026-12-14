@@ -22,7 +22,13 @@ Full-featured note-taking apps can feel unnecessarily complex when all you need 
 
 No unnecessary features. Just a simple place to write.
 
-## What’s new
+## What’s new in 1.1
+
+[Download BlinkNote 1.1 for Apple Silicon](https://github.com/Heon0420/BlinkNote/releases/tag/v1.1)
+
+- Press and drag a tab title to reorder notes. BlinkNote saves the new order.
+- Use **⌘B** for bold, **⌘U** for underline, and **⇧⌘L** for a checklist. Click a checkbox to mark an item complete.
+- Formatting stays with the note when you reopen it. TXT export keeps text and checkbox symbols.
 
 - Check for updates from the BlinkNote menu. Enable **Install Updates Automatically** to receive future updates in the background.
 - **⌘W** closes the window and keeps your tabs. Use **⌥⌘W** to close the current tab.
@@ -42,7 +48,7 @@ No unnecessary features. Just a simple place to write.
 ## Highlights
 
 - Capture notes in tabs. Each tab takes its title from the first line of the note.
-- Close a tab with **⌘W** and bring it back with **⌘Z**. **⇧⌘T** reopens a closed tab even after you’ve edited another note. Closed-tab history is kept for the current session.
+- Close a tab with **⌥⌘W** and bring it back with **⌘Z**. **⇧⌘T** reopens a closed tab even after you’ve edited another note. Closed-tab history is kept for the current session.
 - Export the current note as UTF-8 text with **⌘S**.
 - Use English, Korean, Simplified or Traditional Chinese, Japanese, or Spanish. The first launch follows the system’s primary language and falls back to English. To override it, choose **BlinkNote → Settings…** (⌘,), select a language, save, then reopen the app.
 
@@ -50,7 +56,7 @@ No unnecessary features. Just a simple place to write.
 
 Requires macOS 13 or later on an Apple Silicon Mac.
 
-1. Open the DMG attached to the GitHub Release.
+1. Download the DMG from the [latest release](https://github.com/Heon0420/BlinkNote/releases/latest).
 2. Drag **BlinkNote** to **Applications**.
 3. Open **BlinkNote** from Applications and eject the installer.
 

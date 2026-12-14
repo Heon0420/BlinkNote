@@ -1,12 +1,8 @@
-# BlinkNote 1.0
+# BlinkNote 1.1
 
-잠깐 메모 is now **BlinkNote**.
+- Press and drag a tab title to reorder your notes. BlinkNote saves the new order.
+- Use the Format menu for bold, underline, and checklists. Click a checkbox to complete an item.
+- Formatting stays with the note when you reopen it. TXT export keeps the text and checkbox symbols.
 
-- Press **⌘Z** after closing a tab to recover the note and its original position. You can also reopen closed tabs with **⇧⌘T** during the current session.
-- BlinkNote now follows your system language on first launch. English, Korean, Chinese, Japanese, and Spanish are supported. Chinese is available in both Simplified and Traditional.
-- The macOS disk image includes a drag-to-Applications install window.
-
-**Download:** `BlinkNote-1.0-AppleSilicon.dmg`  
+**Download:** `BlinkNote-1.1-AppleSilicon.dmg`  
 **Requires:** macOS 13 or later on Apple Silicon.
-
-If you’re upgrading from 잠깐 메모, quit it before opening BlinkNote. Your existing saved notes will open in BlinkNote.

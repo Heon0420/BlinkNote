@@ -10,7 +10,7 @@ ditto "$PROJECT_DIR/Resources" "$TEST_BUNDLE/Contents/Resources"
 export BLINKNOTE_TEST_BUNDLE="$TEST_BUNDLE"
 xcrun swiftc -D BLINKNOTE_TESTS -swift-version 6 -target arm64-apple-macosx13.0 \
     -module-cache-path "$BUILD_DIR/ModuleCache" -framework AppKit \
-    "$PROJECT_DIR/Sources/L10n.swift" "$PROJECT_DIR/Sources/Notebook.swift" "$PROJECT_DIR/Sources/NativeChrome.swift" "$PROJECT_DIR/Sources/NoteWindow.swift" "$PROJECT_DIR/Sources/TabShelf.swift" "$PROJECT_DIR/Sources/AppDelegate.swift" "$PROJECT_DIR/Tests/BehaviorTests.swift" \
+    "$PROJECT_DIR/Sources/L10n.swift" "$PROJECT_DIR/Sources/Notebook.swift" "$PROJECT_DIR/Sources/NoteFormatting.swift" "$PROJECT_DIR/Sources/NativeChrome.swift" "$PROJECT_DIR/Sources/NoteWindow.swift" "$PROJECT_DIR/Sources/TabShelf.swift" "$PROJECT_DIR/Sources/AppDelegate.swift" "$PROJECT_DIR/Tests/BehaviorTests.swift" \
     -o "$BUILD_DIR/BehaviorTests"
 "$BUILD_DIR/BehaviorTests"
 
