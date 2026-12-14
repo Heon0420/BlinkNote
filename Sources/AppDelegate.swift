@@ -17,6 +17,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var editors: [UUID: NSScrollView] = [:]
     private var boldButton: NSButton?
     private var underlineButton: NSButton?
+    private var searchTabsButton: NSButton?
+    private let tabSearchPopover = NSPopover()
     let tabShelf = TabShelf()
     private let statusLabel = NSTextField(labelWithString: L10n.text("autosave"))
     private let statusIcon = NSImageView()
@@ -84,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let tabBar = ChromeSurface(tint: 0.075)
         tabShelf.onSelect = { [weak self] in self?.selectTab(id: $0) }
         tabShelf.onClose = { [weak self] in self?.closeTab(id: $0) }
+        tabShelf.onDuplicate = { [weak self] in self?.duplicateTab(id: $0) }
         tabShelf.onMove = { [weak self] id, anchor, after in
             self?.moveTab(id, relativeTo: anchor, after: after)
         }
@@ -91,6 +94,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
         let addTab = tabControl("plus", label: L10n.text("new_tab"), action: #selector(newTab(_:)))
         tabBar.addSubview(addTab)
+        let searchTabs = tabControl("magnifyingglass", label: L10n.text("find_in_tabs"), action: #selector(findInTabs(_:)))
+        searchTabs.toolTip = "\(L10n.text("find_in_tabs")) (⇧⌘F)"
+        searchTabsButton = searchTabs
+        tabBar.addSubview(searchTabs)
         let topDivider = ChromeRule()
         let formatBar = makeFormatBar()
         let formatDivider = ChromeRule()
@@ -133,7 +140,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             tabShelf.topAnchor.constraint(equalTo: tabBar.topAnchor),
             tabShelf.bottomAnchor.constraint(equalTo: tabBar.bottomAnchor),
             tabShelf.leadingAnchor.constraint(equalTo: tabBar.leadingAnchor),
-            tabShelf.trailingAnchor.constraint(equalTo: addTab.leadingAnchor, constant: -4),
+            tabShelf.trailingAnchor.constraint(equalTo: searchTabs.leadingAnchor, constant: -4),
+            searchTabs.centerYAnchor.constraint(equalTo: tabBar.centerYAnchor),
+            searchTabs.widthAnchor.constraint(equalToConstant: 30),
+            searchTabs.heightAnchor.constraint(equalToConstant: 28),
+            searchTabs.trailingAnchor.constraint(equalTo: addTab.leadingAnchor, constant: -5),
             addTab.centerYAnchor.constraint(equalTo: tabBar.centerYAnchor),
             addTab.widthAnchor.constraint(equalToConstant: 30),
             addTab.heightAnchor.constraint(equalToConstant: 28),
@@ -250,6 +261,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         textView.importsGraphics = false
         textView.isEditable = true
         textView.isSelectable = true
+        textView.usesFindBar = true
+        textView.isIncrementalSearchingEnabled = true
         textView.allowsUndo = true
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
@@ -333,8 +346,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
     @objc func newTab(_ sender: Any?) {
         finishEditing()
-        let note = Note()
-        notebook.notes.append(note)
+        insertTab(Note(), at: notebook.notes.endIndex)
+    }
+
+    @objc private func duplicateActiveTab(_ sender: Any?) {
+        duplicateTab(id: notebook.selectedID)
+    }
+
+    func duplicateTab(id: UUID) {
+        guard let index = notebook.notes.firstIndex(where: { $0.id == id }) else { return }
+        finishEditing()
+        let source = notebook.notes[index]
+        var duplicate = Note(text: source.text)
+        duplicate.formatting = source.formatting
+        insertTab(duplicate, at: index + 1)
+    }
+
+    private func insertTab(_ note: Note, at index: Int) {
+        notebook.notes.insert(note, at: index)
         notebook.selectedID = note.id
         showCurrentTab(animated: true)
         persist()
@@ -430,6 +459,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     @objc private func showHiddenTabs(_ sender: Any?) { tabShelf.toggleOverflow(sender) }
+
+    @objc private func findInTabs(_ sender: Any?) {
+        guard let button = searchTabsButton, window.isVisible, window.attachedSheet == nil else { return }
+        if tabSearchPopover.isShown {
+            tabSearchPopover.close()
+            return
+        }
+        finishEditing()
+        let search = TabSearchController(notes: notebook.notes)
+        search.onChoose = { [weak self] match in
+            guard let self else { return }
+            tabSearchPopover.close()
+            selectTab(id: match.id)
+            if let range = match.range, NSMaxRange(range) <= textView.string.utf16.count {
+                textView.setSelectedRange(range)
+                textView.scrollRangeToVisible(range)
+                textView.showFindIndicator(for: range)
+            }
+        }
+        search.onCancel = { [weak self] in self?.tabSearchPopover.close() }
+        tabSearchPopover.behavior = .transient
+        tabSearchPopover.animates = NoteMotion.allowed
+        tabSearchPopover.contentViewController = search
+        tabSearchPopover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        search.focusSearchField()
+    }
+
+    @objc func toggleAlwaysOnTop(_ sender: Any?) {
+        guard let window else { return }
+        window.level = window.level == .floating ? .normal : .floating
+    }
 
     @objc private func nextTab(_ sender: Any?) {
         selectTab(at: (notebook.selectedIndex + 1) % notebook.notes.count)
@@ -552,6 +612,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
         #endif
         switch menuItem.action {
+        case #selector(toggleAlwaysOnTop(_:)):
+            menuItem.state = window?.level == .floating ? .on : .off
+            return window != nil
         case #selector(showHiddenTabs(_:)): return !tabShelf.hiddenIDs.isEmpty
         case #selector(reopenClosedTab(_:)): return tabUndo.canUndo
         case #selector(undoAction(_:)): return tabUndo.canUndo || textView?.undoManager?.canUndo == true
@@ -588,6 +651,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         bar.addItem(noteItem)
         noteMenu.addItem(withTitle: L10n.text("new_note_tab"), action: #selector(newTab(_:)), keyEquivalent: "n").target = self
         noteMenu.addItem(withTitle: L10n.text("new_tab"), action: #selector(newTab(_:)), keyEquivalent: "t").target = self
+        noteMenu.addItem(withTitle: L10n.text("duplicate_tab"), action: #selector(duplicateActiveTab(_:)), keyEquivalent: "").target = self
         let closeTabItem = noteMenu.addItem(withTitle: L10n.text("close_tab"), action: #selector(closeTab(_:)), keyEquivalent: "w")
         closeTabItem.keyEquivalentModifierMask = [.command, .option]
         closeTabItem.target = self
@@ -619,6 +683,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         editMenu.addItem(withTitle: L10n.text("copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: L10n.text("paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(withTitle: L10n.text("select_all"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(.separator())
+        let find = editMenu.addItem(withTitle: L10n.text("find_in_note"), action: #selector(NSTextView.performTextFinderAction(_:)), keyEquivalent: "f")
+        find.tag = NSTextFinder.Action.showFindInterface.rawValue
+        let findNext = editMenu.addItem(withTitle: L10n.text("find_next"), action: #selector(NSTextView.performTextFinderAction(_:)), keyEquivalent: "g")
+        findNext.tag = NSTextFinder.Action.nextMatch.rawValue
+        let findPrevious = editMenu.addItem(withTitle: L10n.text("find_previous"), action: #selector(NSTextView.performTextFinderAction(_:)), keyEquivalent: "g")
+        findPrevious.tag = NSTextFinder.Action.previousMatch.rawValue
+        findPrevious.keyEquivalentModifierMask = [.command, .shift]
+        let findTabs = editMenu.addItem(withTitle: L10n.text("find_in_tabs"), action: #selector(findInTabs(_:)), keyEquivalent: "f")
+        findTabs.target = self
+        findTabs.keyEquivalentModifierMask = [.command, .shift]
 
         let formatMenu = NSMenu(title: L10n.text("format"))
         let formatItem = NSMenuItem(title: L10n.text("format"), action: nil, keyEquivalent: "")
@@ -637,6 +712,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         windowMenu.addItem(withTitle: L10n.text("minimize"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windowMenu.addItem(withTitle: L10n.text("zoom"), action: #selector(NSWindow.zoom(_:)), keyEquivalent: "")
         windowMenu.addItem(withTitle: L10n.text("close_window"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenu.addItem(.separator())
+        windowMenu.addItem(withTitle: L10n.text("always_on_top"), action: #selector(toggleAlwaysOnTop(_:)), keyEquivalent: "").target = self
         NSApp.windowsMenu = windowMenu
         NSApp.mainMenu = bar
     }

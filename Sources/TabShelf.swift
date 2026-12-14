@@ -28,6 +28,7 @@ final class TabShelf: NSView, NSPopoverDelegate {
     private(set) var hiddenIDs: [UUID] = []
     var onSelect: ((UUID) -> Void)?
     var onClose: ((UUID) -> Void)?
+    var onDuplicate: ((UUID) -> Void)?
     var onMove: ((UUID, UUID, Bool) -> Void)?
 
     init() {
@@ -147,6 +148,10 @@ final class TabShelf: NSView, NSPopoverDelegate {
             self?.onClose?(id)
         })
         tab.noteID = id
+        tab.onDuplicate = { [weak self] in
+            self?.popover.close()
+            self?.onDuplicate?(id)
+        }
         tab.titleButton.trackTabDrag = { [weak self, weak surface, weak tab] event in
             guard let self, let surface, let tab, tab.superview === surface, !tab.isClosing else { return }
             switch event {
@@ -295,4 +300,167 @@ final class TabShelf: NSView, NSPopoverDelegate {
 
 private final class FlippedTabList: NSView {
     override var isFlipped: Bool { true }
+}
+
+struct TabSearchMatch {
+    let id: UUID
+    let title: String
+    let range: NSRange?
+    let excerpt: String?
+
+    static func find(_ query: String, in notes: [Note]) -> [TabSearchMatch] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        return notes.compactMap { note in
+            let title = note.title
+            if query.isEmpty {
+                return TabSearchMatch(id: note.id, title: title, range: nil, excerpt: nil)
+            }
+            let text = ChecklistMarker.roundedText(note.text)
+            let match = (text as NSString).range(of: query, options: options)
+            if match.location == NSNotFound {
+                guard title.range(of: query, options: options) != nil else { return nil }
+                return TabSearchMatch(id: note.id, title: title, range: nil, excerpt: nil)
+            }
+            let hit = Range(match, in: text)
+            let excerpt = hit.map { range in
+                let before = text[..<range.lowerBound].suffix(22)
+                let after = text[range.upperBound...].prefix(36)
+                return (String(before) + text[range] + after)
+                    .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            }
+            return TabSearchMatch(id: note.id, title: title, range: match, excerpt: excerpt)
+        }
+    }
+}
+
+final class TabSearchController: NSViewController, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
+    private let notes: [Note]
+    private let field = NSSearchField()
+    private let table = NSTableView()
+    private let emptyLabel = NSTextField(labelWithString: L10n.text("no_matching_tabs"))
+    private var matches: [TabSearchMatch] = []
+    var onChoose: ((TabSearchMatch) -> Void)?
+    var onCancel: (() -> Void)?
+
+    init(notes: [Note]) {
+        self.notes = notes
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func loadView() {
+        view = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 280))
+        preferredContentSize = view.frame.size
+        field.placeholderString = L10n.text("find_in_tabs")
+        field.setAccessibilityLabel(L10n.text("find_in_tabs"))
+        field.delegate = self
+        field.translatesAutoresizingMaskIntoConstraints = false
+
+        table.headerView = nil
+        table.rowHeight = 40
+        table.intercellSpacing = NSSize(width: 0, height: 2)
+        table.style = .plain
+        table.backgroundColor = .clear
+        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        table.addTableColumn(NSTableColumn(identifier: .init("match")))
+        table.setAccessibilityLabel(L10n.text("find_in_tabs"))
+        table.dataSource = self
+        table.delegate = self
+        table.target = self
+        table.action = #selector(chooseClickedRow)
+
+        let scroll = NSScrollView()
+        scroll.documentView = table
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        emptyLabel.textColor = .secondaryLabelColor
+        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(field)
+        view.addSubview(scroll)
+        view.addSubview(emptyLabel)
+        NSLayoutConstraint.activate([
+            field.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+            field.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            field.topAnchor.constraint(equalTo: view.topAnchor, constant: 12),
+            scroll.topAnchor.constraint(equalTo: field.bottomAnchor, constant: 8),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
+            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8),
+            emptyLabel.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
+            emptyLabel.centerYAnchor.constraint(equalTo: scroll.centerYAnchor)
+        ])
+        refresh()
+    }
+
+    func focusSearchField() { view.window?.makeFirstResponder(field) }
+
+    func controlTextDidChange(_ notification: Notification) { refresh() }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)):
+            choose(row: table.selectedRow)
+        case #selector(NSResponder.cancelOperation(_:)):
+            onCancel?()
+        case #selector(NSResponder.moveDown(_:)), #selector(NSResponder.moveUp(_:)):
+            guard !matches.isEmpty else { return true }
+            let step = selector == #selector(NSResponder.moveDown(_:)) ? 1 : -1
+            let row = min(max(table.selectedRow + step, 0), matches.count - 1)
+            table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            table.scrollRowToVisible(row)
+        default:
+            return false
+        }
+        return true
+    }
+
+    private func refresh() {
+        matches = TabSearchMatch.find(field.stringValue, in: notes)
+        table.reloadData()
+        emptyLabel.isHidden = !matches.isEmpty
+        if !matches.isEmpty {
+            table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+            table.scrollRowToVisible(0)
+        }
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { matches.count }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let match = matches[row]
+        let title = NSTextField(labelWithString: match.title)
+        title.font = .systemFont(ofSize: 12, weight: .semibold)
+        title.lineBreakMode = .byTruncatingTail
+        let labels = NSStackView(views: [title])
+        labels.orientation = .vertical
+        labels.alignment = .leading
+        labels.spacing = 2
+        if let excerpt = match.excerpt, !excerpt.isEmpty {
+            let detail = NSTextField(labelWithString: excerpt)
+            detail.font = .systemFont(ofSize: 11)
+            detail.textColor = .secondaryLabelColor
+            detail.lineBreakMode = .byTruncatingTail
+            labels.addArrangedSubview(detail)
+        }
+        let cell = NSTableCellView()
+        labels.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(labels)
+        cell.textField = title
+        NSLayoutConstraint.activate([
+            labels.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 7),
+            labels.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -7),
+            labels.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+        ])
+        return cell
+    }
+
+    @objc private func chooseClickedRow() { choose(row: table.clickedRow) }
+
+    private func choose(row: Int) {
+        if matches.indices.contains(row) { onChoose?(matches[row]) }
+    }
 }
