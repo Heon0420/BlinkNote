@@ -31,24 +31,6 @@ No unnecessary features. Just a simple place to write.
 - Right-click a tab and choose **Duplicate Tab** to copy its text, formatting, and checklist.
 - Checklists show an open circle for pending items and a filled-center circle for completed items. Existing checklist states carry over.
 
-## What’s new in 1.1.1
-
-[Download BlinkNote 1.1.1 for Apple Silicon](https://github.com/Heon0420/BlinkNote/releases/tag/v1.1.1)
-
-- Drag a tab and watch it follow the pointer as neighboring tabs slide aside. BlinkNote saves the order when you drop it.
-- Use Bold, Underline, and Checklist from the formatting bar just below the tabs.
-
-## What’s new in 1.1
-
-[Download BlinkNote 1.1 for Apple Silicon](https://github.com/Heon0420/BlinkNote/releases/tag/v1.1)
-
-- Press and drag a tab title to reorder notes. BlinkNote saves the new order.
-- Use **⌘B** for bold, **⌘U** for underline, and **⇧⌘L** for a checklist. Click a checkbox to mark an item complete.
-- Formatting stays with the note when you reopen it. TXT export keeps text and checkbox symbols.
-
-- Check for updates from the BlinkNote menu. Enable **Install Updates Automatically** to receive future updates in the background.
-- **⌘W** closes the window and keeps your tabs. Use **⌥⌘W** to close the current tab.
-
 ### Features
 
 - Minimal and intuitive interface
