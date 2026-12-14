@@ -68,3 +68,11 @@
 "bold" = "Negrita";
 "underline" = "Subrayado";
 "checklist" = "Lista de tareas";
+
+"find_in_note" = "Buscar en la nota…";
+"find_next" = "Buscar siguiente";
+"find_previous" = "Buscar anterior";
+"find_in_tabs" = "Buscar en todas las pestañas…";
+"no_matching_tabs" = "No hay pestañas que coincidan";
+"duplicate_tab" = "Duplicar pestaña";
+"always_on_top" = "Siempre visible";

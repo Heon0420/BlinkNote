@@ -7,6 +7,30 @@ struct FormatSpan: Codable, Equatable {
     let underline: Bool
 }
 
+enum ChecklistMarker {
+    static let open = "○"
+    static let done = "◉"
+    private static let legacy = try! NSRegularExpression(pattern: "(?m)^[☐☑](?= )")
+
+    static func state(of prefix: String) -> Bool? {
+        switch prefix {
+        case open + " ", "☐ ": false
+        case done + " ", "☑ ": true
+        default: nil
+        }
+    }
+
+    static func roundedText(_ text: String) -> String {
+        let rounded = NSMutableString(string: text)
+        let matches = legacy.matches(in: text, range: NSRange(location: 0, length: rounded.length))
+        for match in matches {
+            let marker = rounded.substring(with: match.range)
+            rounded.replaceCharacters(in: match.range, with: marker == "☑" ? done : open)
+        }
+        return rounded as String
+    }
+}
+
 struct Note: Codable, Identifiable {
     let id: UUID
     var text: String
@@ -20,7 +44,7 @@ struct Note: Codable, Identifiable {
     var title: String {
         let content = text.drop(while: \.isWhitespace)
         var firstLine = content.prefix(while: { !$0.isNewline }).trimmingCharacters(in: .whitespaces)
-        if firstLine.hasPrefix("☐ ") || firstLine.hasPrefix("☑ ") { firstLine = String(firstLine.dropFirst(2)) }
+        if ChecklistMarker.state(of: String(firstLine.prefix(2))) != nil { firstLine = String(firstLine.dropFirst(2)) }
         guard !firstLine.isEmpty else { return L10n.text("untitled") }
         let shortened = String(firstLine.prefix(72))
         return shortened == firstLine ? shortened : shortened + "…"

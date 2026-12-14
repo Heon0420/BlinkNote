@@ -94,6 +94,7 @@ final class NoteTab: NSView {
     static let size = NSSize(width: 148, height: 32)
     let titleButton = TabTitleButton(frame: .zero)
     var noteID: UUID?
+    var onDuplicate: (() -> Void)?
     var isDragging = false {
         didSet {
             layer?.zPosition = isDragging ? 1 : 0
@@ -139,6 +140,10 @@ final class NoteTab: NSView {
             .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
         closeButton.contentTintColor = .labelColor
         addSubview(closeButton)
+        let tabMenu = NSMenu()
+        tabMenu.addItem(withTitle: L10n.text("duplicate_tab"), action: #selector(duplicateTab), keyEquivalent: "").target = self
+        menu = tabMenu
+        titleButton.menu = tabMenu
         setTitle(title)
         layoutButtons()
     }
@@ -173,6 +178,10 @@ final class NoteTab: NSView {
     @objc private func closeTab() {
         guard !isClosing else { return }
         onClose()
+    }
+
+    @objc private func duplicateTab() {
+        if !isClosing { onDuplicate?() }
     }
 
     override func mouseDown(with event: NSEvent) {

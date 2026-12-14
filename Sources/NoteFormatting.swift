@@ -4,11 +4,10 @@ final class ScratchTextView: NSTextView {
     let noteUndoManager = UndoManager()
     private static let regular = NSFont.monospacedSystemFont(ofSize: 15, weight: .regular)
     private static let bold = NSFont.monospacedSystemFont(ofSize: 15, weight: .bold)
-
     override func paste(_ sender: Any?) { pasteAsPlainText(sender) }
 
     func load(_ note: Note) {
-        string = note.text
+        string = ChecklistMarker.roundedText(note.text)
         guard let storage = textStorage else { return }
         for span in note.formatting ?? [] {
             guard span.location >= 0, span.length > 0, span.location <= storage.length,
@@ -85,7 +84,7 @@ final class ScratchTextView: NSTextView {
             if offset < text.length { starts.append(offset) }
         }
         func marked(_ start: Int) -> Bool {
-            start + 2 <= text.length && ["☐ ", "☑ "].contains(text.substring(with: NSRange(location: start, length: 2)))
+            start + 2 <= text.length && ChecklistMarker.state(of: text.substring(with: NSRange(location: start, length: 2))) != nil
         }
         let remove = starts.allSatisfy(marked)
         for start in starts.reversed() {
@@ -95,7 +94,7 @@ final class ScratchTextView: NSTextView {
                 var attributes = start < replacement.length ? replacement.attributes(at: start, effectiveRange: nil) : typingAttributes
                 attributes[.font] = Self.regular
                 attributes.removeValue(forKey: .underlineStyle)
-                replacement.insert(NSAttributedString(string: "☐ ", attributes: attributes), at: start)
+                replacement.insert(NSAttributedString(string: ChecklistMarker.open + " ", attributes: attributes), at: start)
             }
         }
         let newSelection: NSRange
@@ -114,7 +113,7 @@ final class ScratchTextView: NSTextView {
         guard !hasMarkedText(), caret.length == 0 else { super.insertNewline(sender); return }
         let line = whole.lineRange(for: caret)
         let content = whole.substring(with: line).trimmingCharacters(in: .newlines)
-        guard ["☐ ", "☑ "].contains(where: { content.hasPrefix($0) }),
+        guard ChecklistMarker.state(of: String(content.prefix(2))) != nil,
               caret.location == line.location + (content as NSString).length else {
             super.insertNewline(sender)
             return
@@ -122,7 +121,7 @@ final class ScratchTextView: NSTextView {
         let emptyItem = content.dropFirst(2).allSatisfy(\.isWhitespace)
         let range = emptyItem ? NSRange(location: line.location, length: (content as NSString).length) : caret
         let attributes: [NSAttributedString.Key: Any] = [.font: Self.regular, .foregroundColor: NSColor.textColor]
-        let replacement = NSAttributedString(string: emptyItem ? "" : "\n☐ ", attributes: attributes)
+        let replacement = NSAttributedString(string: emptyItem ? "" : "\n" + ChecklistMarker.open + " ", attributes: attributes)
         let selection = NSRange(location: range.location + replacement.length, length: 0)
         applyEdit(in: range, replacement: replacement, selection: selection, action: L10n.text("checklist"))
     }
@@ -134,11 +133,11 @@ final class ScratchTextView: NSTextView {
             let text = storage.string as NSString
             for index in [hit, hit - 1] where index >= 0 && index < text.length {
                 let range = NSRange(location: index, length: 1)
-                let symbol = text.substring(with: range)
-                guard symbol == "☐" || symbol == "☑",
+                guard index + 1 < text.length,
+                      let checked = ChecklistMarker.state(of: text.substring(with: NSRange(location: index, length: 2))),
                       text.lineRange(for: range).location == index,
                       firstRect(forCharacterRange: range, actualRange: nil).contains(screen) else { continue }
-                let replacement = NSAttributedString(string: symbol == "☐" ? "☑" : "☐",
+                let replacement = NSAttributedString(string: checked ? ChecklistMarker.open : ChecklistMarker.done,
                                                      attributes: storage.attributes(at: index, effectiveRange: nil))
                 applyEdit(in: range, replacement: replacement, selection: selectedRange(), action: L10n.text("checklist"))
                 return
