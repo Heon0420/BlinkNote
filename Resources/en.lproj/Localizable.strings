@@ -68,3 +68,11 @@
 "bold" = "Bold";
 "underline" = "Underline";
 "checklist" = "Checklist";
+
+"find_in_note" = "Find in Note…";
+"find_next" = "Find Next";
+"find_previous" = "Find Previous";
+"find_in_tabs" = "Find in All Tabs…";
+"no_matching_tabs" = "No matching tabs";
+"duplicate_tab" = "Duplicate Tab";
+"always_on_top" = "Always on Top";
