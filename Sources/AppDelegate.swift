@@ -15,6 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var editorHost: NSView!
     private var activeScrollView: NSScrollView?
     private var editors: [UUID: NSScrollView] = [:]
+    private var boldButton: NSButton?
+    private var underlineButton: NSButton?
     let tabShelf = TabShelf()
     private let statusLabel = NSTextField(labelWithString: L10n.text("autosave"))
     private let statusIcon = NSImageView()
@@ -90,6 +92,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let addTab = tabControl("plus", label: L10n.text("new_tab"), action: #selector(newTab(_:)))
         tabBar.addSubview(addTab)
         let topDivider = ChromeRule()
+        let formatBar = makeFormatBar()
+        let formatDivider = ChromeRule()
         editorHost = NSView()
         editorHost.translatesAutoresizingMaskIntoConstraints = false
 
@@ -110,6 +114,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
         content.addSubview(tabBar)
         content.addSubview(topDivider)
+        content.addSubview(formatBar)
+        content.addSubview(formatDivider)
         content.addSubview(editorHost)
         content.addSubview(footer)
         content.addSubview(divider)
@@ -135,7 +141,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             topDivider.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
             topDivider.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             topDivider.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            editorHost.topAnchor.constraint(equalTo: topDivider.bottomAnchor),
+            formatBar.topAnchor.constraint(equalTo: topDivider.bottomAnchor),
+            formatBar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            formatBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            formatBar.heightAnchor.constraint(equalToConstant: 38),
+            formatDivider.topAnchor.constraint(equalTo: formatBar.bottomAnchor),
+            formatDivider.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            formatDivider.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            editorHost.topAnchor.constraint(equalTo: formatDivider.bottomAnchor),
             editorHost.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             editorHost.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             editorHost.bottomAnchor.constraint(equalTo: divider.topAnchor),
@@ -183,6 +196,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         button.toolTip = help
         button.translatesAutoresizingMaskIntoConstraints = false
         return button
+    }
+
+    private func makeFormatBar() -> ChromeSurface {
+        let bold = formatButton("bold", symbol: "bold", shortcut: "⌘B", action: #selector(toggleBold(_:)))
+        let underline = formatButton("underline", symbol: "underline", shortcut: "⌘U", action: #selector(toggleUnderline(_:)))
+        let checklist = formatButton("checklist", symbol: "checklist", shortcut: "⇧⌘L", action: #selector(toggleChecklist(_:)))
+        bold.setButtonType(.pushOnPushOff)
+        underline.setButtonType(.pushOnPushOff)
+        boldButton = bold
+        underlineButton = underline
+
+        let bar = ChromeSurface(tint: 0.025)
+        let buttons = NSStackView(views: [bold, underline, checklist])
+        buttons.orientation = .horizontal
+        buttons.spacing = 6
+        buttons.translatesAutoresizingMaskIntoConstraints = false
+        bar.addSubview(buttons)
+        NSLayoutConstraint.activate([
+            buttons.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 16),
+            buttons.centerYAnchor.constraint(equalTo: bar.centerYAnchor)
+        ])
+        return bar
+    }
+
+    private func formatButton(_ key: String, symbol: String, shortcut: String, action: Selector) -> NSButton {
+        let title = L10n.text(key)
+        let button = footerButton(title, icon: symbol, action: action, help: "\(title) (\(shortcut))")
+        button.controlSize = .small
+        button.identifier = NSUserInterfaceItemIdentifier(key)
+        return button
+    }
+
+    private func updateFormatButtons() {
+        guard let textView else { return }
+        boldButton?.state = textView.hasBoldStyle ? .on : .off
+        underlineButton?.state = textView.hasUnderlineStyle ? .on : .off
     }
 
     private func makeEditor(for note: Note) -> NSScrollView {
@@ -247,6 +296,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         ])
         textView = scrollView.documentView as? ScratchTextView
         window.makeFirstResponder(textView)
+        updateFormatButtons()
         tabShelf.update(notes: notebook.notes, selectedID: notebook.selectedID, animated: animated)
         if animated { NoteMotion.switchEditor(scrollView) }
     }
@@ -392,6 +442,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     func textDidChange(_ notification: Notification) {
         guard let editor = notification.object as? ScratchTextView, editor === textView else { return }
         updateCurrentText(editor.string)
+        updateFormatButtons()
+    }
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+        if (notification.object as? ScratchTextView) === textView { updateFormatButtons() }
+    }
+
+    func textViewDidChangeTypingAttributes(_ notification: Notification) {
+        if (notification.object as? ScratchTextView) === textView { updateFormatButtons() }
     }
 
     func undoManager(for view: NSTextView) -> UndoManager? {
@@ -401,6 +460,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     @objc private func undoDidChange(_ notification: Notification) {
         guard let editor = textView, (notification.object as? UndoManager) === editor.noteUndoManager else { return }
         updateCurrentText(editor.string)
+        updateFormatButtons()
     }
 
     private func finishEditing() {
@@ -581,9 +641,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         NSApp.mainMenu = bar
     }
 
-    @objc func toggleBold(_ sender: Any?) { textView?.toggleStyle(bold: true) }
-    @objc func toggleUnderline(_ sender: Any?) { textView?.toggleStyle(bold: false) }
-    @objc func toggleChecklist(_ sender: Any?) { textView?.toggleChecklist() }
+    @objc func toggleBold(_ sender: Any?) {
+        textView?.toggleStyle(bold: true)
+        window?.makeFirstResponder(textView)
+        updateFormatButtons()
+    }
+
+    @objc func toggleUnderline(_ sender: Any?) {
+        textView?.toggleStyle(bold: false)
+        window?.makeFirstResponder(textView)
+        updateFormatButtons()
+    }
+
+    @objc func toggleChecklist(_ sender: Any?) {
+        textView?.toggleChecklist()
+        window?.makeFirstResponder(textView)
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        tabShelf.cancelReorder()
+    }
 
     @objc private func showLanguageSettings(_ sender: Any?) {
         guard window.attachedSheet == nil else { return }

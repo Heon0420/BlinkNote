@@ -41,8 +41,18 @@ struct BehaviorTests {
         edit(app.textView, text: "한글 🍎\nTask")
         let selection = NSRange(location: 0, length: ("한글 🍎" as NSString).length)
         app.textView.setSelectedRange(selection)
-        app.toggleBold(nil)
-        app.toggleUnderline(nil)
+        let controls = buttons(in: app.window.contentView!)
+        let bold = controls.first { $0.identifier?.rawValue == "bold" }!
+        let underline = controls.first { $0.identifier?.rawValue == "underline" }!
+        let checklist = controls.first { $0.identifier?.rawValue == "checklist" }!
+        let boldFrame = bold.convert(bold.bounds, to: nil)
+        check(boldFrame.maxY < app.tabShelf.convert(app.tabShelf.bounds, to: nil).minY &&
+              boldFrame.minY > app.textView.convert(app.textView.visibleRect, to: nil).maxY,
+              "The formatting controls sit between the tabs and the editor")
+        bold.performClick(nil)
+        underline.performClick(nil)
+        check(bold.state == .on && underline.state == .on && app.window.firstResponder === app.textView,
+              "Formatting buttons show the selected styles and return focus to the editor")
         let saved = try store.load().selectedNote
         check(saved.formatting == [FormatSpan(location: 0, length: selection.length, bold: true, underline: true)],
               "Bold and underline persist for a UTF-16 range with Korean and emoji")
@@ -55,7 +65,7 @@ struct BehaviorTests {
 
         let editor = app.textView!
         editor.setSelectedRange(NSRange(location: 0, length: editor.string.utf16.count))
-        app.toggleChecklist(nil)
+        checklist.performClick(nil)
         check(editor.string == "☐ 한글 🍎\n☐ Task" && app.notebook.selectedNote.title == "한글 🍎",
               "Checklist covers selected lines and keeps the note title")
         check(app.notebook.selectedNote.formatting?.first?.location == 2, "Adding checklist markers retains inline formatting")
@@ -71,10 +81,28 @@ struct BehaviorTests {
         let tabs = app.tabShelf.subviews.compactMap { $0 as? NoteTab }
         let dragged = tabs.first { $0.noteID == third }!
         let target = tabs.first { $0.noteID == first }!
-        let destination = app.tabShelf.convert(NSPoint(x: target.frame.minX + 9, y: target.frame.midY), to: nil)
-        dragged.titleButton.trackTabDrag?(destination, false)
-        check(target.dropEdge == .minX, "Dragging shows a destination marker before the target tab")
-        dragged.titleButton.trackTabDrag?(destination, true)
+        let firstSlot = target.frame.origin
+        let secondSlot = tabs.first { $0.noteID == second }!.frame.origin
+        let start = app.tabShelf.convert(NSPoint(x: dragged.frame.minX + 35, y: dragged.frame.midY), to: nil)
+        let destination = app.tabShelf.convert(NSPoint(x: firstSlot.x + 55, y: dragged.frame.midY), to: nil)
+        func mouse(_ type: NSEvent.EventType, at point: NSPoint) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                               windowNumber: app.window.windowNumber, context: nil,
+                               eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        dragged.titleButton.mouseDown(with: mouse(.leftMouseDown, at: start))
+        dragged.titleButton.mouseDragged(with: mouse(.leftMouseDragged, at: destination))
+        check(dragged.isDragging && dragged.frame.minX == firstSlot.x + 20 && target.frame.origin == secondSlot,
+              "The dragged tab follows the pointer and neighboring tabs move before release")
+        check(app.notebook.notes.map(\.id) == [first, second, third], "Tab changes remain a preview during a drag")
+        dragged.titleButton.mouseDragged(with: mouse(.leftMouseDragged, at: start))
+        check(target.frame.origin == firstSlot, "Reversing a drag returns neighboring tabs to their previous slots")
+        dragged.titleButton.mouseDragged(with: mouse(.leftMouseDragged, at: destination))
+        dragged.titleButton.mouseUp(with: mouse(.leftMouseUp, at: destination))
+        check(!dragged.isDragging && dragged.frame.origin == firstSlot &&
+              app.notebook.notes.map(\.id) == [third, first, second] &&
+              app.tabShelf.subviews.compactMap { ($0 as? NoteTab)?.noteID } == [third, first, second],
+              "Releasing the tab commits the previewed slot and updates tab traversal order")
         app.moveTab(first, relativeTo: second, after: true)
         let reordered = try store.load()
         check(reordered.notes.map(\.id) == [third, second, first] && reordered.selectedID == third,

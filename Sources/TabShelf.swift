@@ -1,7 +1,18 @@
 import AppKit
 
 /// Fits the selected tab and its neighbors in one row and puts the rest in a popover.
-final class TabShelf: NSView {
+final class TabShelf: NSView, NSPopoverDelegate {
+    private struct Reorder {
+        let surface: NSView
+        let vertical: Bool
+        let tab: NoteTab
+        let originalTabs: [NoteTab]
+        let slots: [NSRect]
+        let originalIndex: Int
+        let grabOffset: CGFloat
+        var destination: Int
+    }
+
     private let spacing: CGFloat = 5
     private let inset: CGFloat = 10
     private let minTabWidth: CGFloat = 112
@@ -11,6 +22,9 @@ final class TabShelf: NSView {
     private var notes: [Note] = []
     private var tabs: [UUID: NoteTab] = [:]
     private var selectedID: UUID?
+    private var firstVisibleIndex = 0
+    private var reorder: Reorder?
+    private var committingOverflowOrder = false
     private(set) var hiddenIDs: [UUID] = []
     var onSelect: ((UUID) -> Void)?
     var onClose: ((UUID) -> Void)?
@@ -19,6 +33,7 @@ final class TabShelf: NSView {
     init() {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
         overflowButton.target = self
         overflowButton.action = #selector(toggleOverflow(_:))
         overflowButton.bezelStyle = .rounded
@@ -30,11 +45,13 @@ final class TabShelf: NSView {
         overflowButton.isHidden = true
         addSubview(overflowButton)
         popover.behavior = .transient
+        popover.delegate = self
     }
 
     required init?(coder: NSCoder) { nil }
 
     func update(notes: [Note], selectedID: UUID, animated: Bool) {
+        cancelReorder()
         self.notes = notes
         self.selectedID = selectedID
         let ids = Set(notes.map(\.id))
@@ -67,33 +84,40 @@ final class TabShelf: NSView {
     }
 
     private func placeTabs(animated: Bool) {
-        guard !notes.isEmpty, bounds.width > 2 * inset else { return }
+        guard reorder?.surface !== self, !notes.isEmpty, bounds.width > 2 * inset else { return }
         let available = bounds.width - 2 * inset
         let fullCapacity = max(1, Int((available + spacing) / (minTabWidth + spacing)))
         let needsOverflow = notes.count > fullCapacity
         let rowWidth = max(1, available - (needsOverflow ? overflowWidth + spacing : 0))
         let count = min(notes.count, max(1, Int((rowWidth + spacing) / (minTabWidth + spacing))))
         let selectedIndex = notes.firstIndex { $0.id == selectedID } ?? 0
-        let startIndex = max(0, selectedIndex - count + 1)
-        let visible = notes[startIndex ..< startIndex + count]
+        firstVisibleIndex = min(firstVisibleIndex, notes.count - count, selectedIndex)
+        firstVisibleIndex = max(firstVisibleIndex, selectedIndex - count + 1)
+        let visible = notes[firstVisibleIndex ..< firstVisibleIndex + count]
         let visibleIDs = Set(visible.map(\.id))
         for (id, tab) in tabs where !visibleIDs.contains(id) { tab.removeFromSuperview() }
 
         let width = min(NoteTab.size.width, floor((rowWidth - CGFloat(count - 1) * spacing) / CGFloat(count)))
         var x = inset
+        var visibleTabs: [NoteTab] = []
         for note in visible {
             let tab = tabs[note.id] ?? makeTab(note, surface: self, vertical: false)
             tabs[note.id] = tab
-            let oldX = tab.frame.minX
+            visibleTabs.append(tab)
             let wasVisible = tab.superview != nil
             if !wasVisible { addSubview(tab, positioned: .below, relativeTo: overflowButton) }
-            tab.setFrameOrigin(NSPoint(x: x, y: (bounds.height - NoteTab.size.height) / 2))
+            let origin = NSPoint(x: x, y: (bounds.height - NoteTab.size.height) / 2)
+            if origin != tab.frame.origin {
+                NoteMotion.moveTab(tab, to: origin, animated: animated && wasVisible)
+            }
             tab.setFrameSize(NSSize(width: width, height: NoteTab.size.height))
             tab.isSelected = note.id == selectedID
             if animated && !wasVisible { NoteMotion.enterTab(tab) }
-            if animated && wasVisible && oldX != x { NoteMotion.slideTab(tab, from: oldX - x) }
             x += width + spacing
         }
+        // Keep keyboard and accessibility traversal in the same order as the visible slots.
+        let orderedSubviews: [NSView] = visibleTabs + subviews.filter { ($0 as? NoteTab)?.isClosing == true } + [overflowButton]
+        if subviews != orderedSubviews { subviews = orderedSubviews }
 
         let oldHiddenIDs = hiddenIDs
         hiddenIDs = notes.lazy.map(\.id).filter { !visibleIDs.contains($0) }
@@ -107,7 +131,10 @@ final class TabShelf: NSView {
             overflowButton.frame = NSRect(x: bounds.width - inset - overflowWidth,
                                           y: (bounds.height - 28) / 2, width: overflowWidth, height: 28)
         }
-        if popover.isShown, hiddenIDs != oldHiddenIDs { updateOverflowContent() }
+        if popover.isShown, hiddenIDs != oldHiddenIDs,
+           !committingOverflowOrder || Set(hiddenIDs) != Set(oldHiddenIDs) {
+            updateOverflowContent()
+        }
     }
 
     private func makeTab(_ note: Note, surface: NSView, vertical: Bool) -> NoteTab {
@@ -120,26 +147,89 @@ final class TabShelf: NSView {
             self?.onClose?(id)
         })
         tab.noteID = id
-        tab.titleButton.trackTabDrag = { [weak self, weak surface] point, dropped in
-            guard let self, let surface else { return }
-            self.trackReorder(id: id, point: point, on: surface, vertical: vertical, dropped: dropped)
+        tab.titleButton.trackTabDrag = { [weak self, weak surface, weak tab] event in
+            guard let self, let surface, let tab, tab.superview === surface, !tab.isClosing else { return }
+            switch event {
+            case let .began(point): self.beginReorder(tab, at: point, on: surface, vertical: vertical)
+            case let .moved(point): self.previewReorder(tab, at: point)
+            case let .ended(point): self.finishReorder(tab, at: point)
+            }
         }
         return tab
     }
 
-    private func trackReorder(id: UUID, point: NSPoint, on surface: NSView, vertical: Bool, dropped: Bool) {
+    private func beginReorder(_ tab: NoteTab, at point: NSPoint, on surface: NSView, vertical: Bool) {
+        cancelReorder()
+        let candidates = surface.subviews.compactMap { $0 as? NoteTab }
+            .filter { !$0.isClosing }
+            .sorted { vertical ? $0.frame.minY < $1.frame.minY : $0.frame.minX < $1.frame.minX }
+        guard let index = candidates.firstIndex(of: tab), candidates.count > 1 else { return }
         let local = surface.convert(point, from: nil)
-        let visible = surface.visibleRect
-        let candidates = surface.subviews.compactMap { $0 as? NoteTab }.filter { !$0.isClosing }
-        for tab in candidates { if tab.dropEdge != nil { tab.dropEdge = nil } }
-        guard visible.contains(local),
-              let target = candidates.first(where: { $0.frame.insetBy(dx: -2, dy: -2).contains(local) }),
-              let anchor = target.noteID, anchor != id else { return }
-        let after = vertical ? local.y >= target.frame.midY : local.x >= target.frame.midX
-        if dropped {
-            onMove?(id, anchor, after)
+        let origin = NoteMotion.displayedOrigin(of: tab)
+        reorder = Reorder(surface: surface, vertical: vertical, tab: tab, originalTabs: candidates,
+                          slots: candidates.map(\.frame), originalIndex: index,
+                          grabOffset: vertical ? local.y - origin.y : local.x - origin.x, destination: index)
+        tab.isDragging = true
+        NoteMotion.moveTab(tab, to: origin, animated: false)
+    }
+
+    private func previewReorder(_ tab: NoteTab, at point: NSPoint) {
+        guard var drag = reorder, drag.tab === tab, let first = drag.slots.first, let last = drag.slots.last else { return }
+        let local = drag.surface.convert(point, from: nil)
+        let source = drag.slots[drag.originalIndex]
+        let origin: NSPoint
+        let center: CGFloat
+        if drag.vertical {
+            let y = min(max(local.y - drag.grabOffset, first.minY), last.minY)
+            origin = NSPoint(x: source.minX, y: y)
+            center = y + source.height / 2
         } else {
-            target.dropEdge = vertical ? (after ? .minY : .maxY) : (after ? .maxX : .minX)
+            let x = min(max(local.x - drag.grabOffset, first.minX), last.minX)
+            origin = NSPoint(x: x, y: source.minY)
+            center = x + source.width / 2
+        }
+        tab.setFrameOrigin(origin)
+
+        // Use the fixed slots so a moving neighbor cannot immediately reverse a swap.
+        let destination = zip(drag.slots, drag.slots.dropFirst()).prefix { earlier, later in
+            let midpoint = drag.vertical ? (earlier.midY + later.midY) / 2 : (earlier.midX + later.midX) / 2
+            return center > midpoint
+        }.count
+        guard destination != drag.destination else { return }
+        drag.destination = destination
+        reorder = drag
+        var order = drag.originalTabs
+        order.remove(at: drag.originalIndex)
+        order.insert(tab, at: destination)
+        for (neighbor, slot) in zip(order, drag.slots) where neighbor !== tab && neighbor.frame.origin != slot.origin {
+            NoteMotion.moveTab(neighbor, to: slot.origin, animated: true)
+        }
+    }
+
+    private func finishReorder(_ tab: NoteTab, at point: NSPoint) {
+        previewReorder(tab, at: point)
+        guard let drag = reorder, drag.tab === tab else { return }
+        reorder = nil
+        tab.isDragging = false
+        NoteMotion.moveTab(tab, to: drag.slots[drag.destination].origin, animated: true)
+        if drag.originalIndex != drag.destination, let id = tab.noteID,
+           let anchor = drag.originalTabs[drag.destination].noteID {
+            if drag.vertical {
+                drag.surface.subviews = drag.originalTabs.sorted { $0.frame.minY < $1.frame.minY }
+            }
+            committingOverflowOrder = drag.vertical
+            onMove?(id, anchor, drag.destination > drag.originalIndex)
+            committingOverflowOrder = false
+        }
+        if drag.surface === self { placeTabs(animated: true) }
+    }
+
+    func cancelReorder() {
+        guard let drag = reorder else { return }
+        reorder = nil
+        drag.tab.isDragging = false
+        for (tab, slot) in zip(drag.originalTabs, drag.slots) where tab.frame.origin != slot.origin {
+            NoteMotion.moveTab(tab, to: slot.origin, animated: true)
         }
     }
 
@@ -152,6 +242,10 @@ final class TabShelf: NSView {
         updateOverflowContent()
         popover.animates = NoteMotion.allowed
         popover.show(relativeTo: overflowButton.bounds, of: overflowButton, preferredEdge: .minY)
+    }
+
+    func popoverWillClose(_ notification: Notification) {
+        if reorder?.vertical == true { cancelReorder() }
     }
 
     private func updateOverflowContent() {
@@ -184,6 +278,7 @@ final class TabShelf: NSView {
         scroll.scrollerStyle = .overlay
         scroll.autohidesScrollers = true
         let list = FlippedTabList(frame: NSRect(x: 0, y: 0, width: width, height: listHeight))
+        list.wantsLayer = true
         for (index, note) in items.enumerated() {
             let row = makeTab(note, surface: list, vertical: true)
             row.setFrameOrigin(NSPoint(x: 8, y: CGFloat(index) * lineHeight))

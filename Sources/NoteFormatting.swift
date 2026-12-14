@@ -40,14 +40,24 @@ final class ScratchTextView: NSTextView {
         (attributes[.underlineStyle] as? Int ?? 0) != 0
     }
 
+    private var currentStyle: [NSAttributedString.Key: Any] {
+        let selection = selectedRange()
+        guard selection.length > 0, let storage = textStorage, selection.location < storage.length else {
+            return typingAttributes
+        }
+        return storage.attributes(at: selection.location, effectiveRange: nil)
+    }
+
+    var hasBoldStyle: Bool { Self.isBold(currentStyle) }
+    var hasUnderlineStyle: Bool { Self.isUnderlined(currentStyle) }
+
     func toggleStyle(bold: Bool) {
         guard !hasMarkedText(), let storage = textStorage else { return }
         let selection = selectedRange()
         let key: NSAttributedString.Key = bold ? .font : .underlineStyle
-        let initial = selection.length == 0 ? typingAttributes : storage.attributes(at: selection.location, effectiveRange: nil)
         let value: Any = bold
-            ? (Self.isBold(initial) ? Self.regular : Self.bold) as Any
-            : (Self.isUnderlined(initial) ? 0 : NSUnderlineStyle.single.rawValue) as Any
+            ? (hasBoldStyle ? Self.regular : Self.bold) as Any
+            : (hasUnderlineStyle ? 0 : NSUnderlineStyle.single.rawValue) as Any
         if selection.length == 0 {
             breakUndoCoalescing()
             var attributes = typingAttributes

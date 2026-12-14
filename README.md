@@ -22,6 +22,13 @@ Full-featured note-taking apps can feel unnecessarily complex when all you need 
 
 No unnecessary features. Just a simple place to write.
 
+## What’s new in 1.1.1
+
+[Download BlinkNote 1.1.1 for Apple Silicon](https://github.com/Heon0420/BlinkNote/releases/tag/v1.1.1)
+
+- Drag a tab and watch it follow the pointer as neighboring tabs slide aside. BlinkNote saves the order when you drop it.
+- Use Bold, Underline, and Checklist from the formatting bar just below the tabs.
+
 ## What’s new in 1.1
 
 [Download BlinkNote 1.1 for Apple Silicon](https://github.com/Heon0420/BlinkNote/releases/tag/v1.1)
