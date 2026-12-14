@@ -34,6 +34,53 @@ struct BehaviorTests {
         return delegate
     }
 
+    static func checkReorderingAndFormatting(in directory: URL) throws {
+        let store = NoteStore(url: directory.appendingPathComponent("ReorderFormat/Notes.json"))
+        let app = makeApp(store)
+        let first = app.notebook.selectedID
+        edit(app.textView, text: "한글 🍎\nTask")
+        let selection = NSRange(location: 0, length: ("한글 🍎" as NSString).length)
+        app.textView.setSelectedRange(selection)
+        app.toggleBold(nil)
+        app.toggleUnderline(nil)
+        let saved = try store.load().selectedNote
+        check(saved.formatting == [FormatSpan(location: 0, length: selection.length, bold: true, underline: true)],
+              "Bold and underline persist for a UTF-16 range with Korean and emoji")
+        app.undoAction(nil)
+        check(try store.load().selectedNote.formatting?.first?.underline == false, "Undo saves the reverted formatting")
+        app.redoAction(nil)
+        check(try store.load().selectedNote.formatting == saved.formatting, "Redo restores persisted formatting")
+        let loaded = makeApp(store)
+        check(loaded.textView.savedFormatting() == saved.formatting, "Opening the app restores the actual editor styles")
+
+        let editor = app.textView!
+        editor.setSelectedRange(NSRange(location: 0, length: editor.string.utf16.count))
+        app.toggleChecklist(nil)
+        check(editor.string == "☐ 한글 🍎\n☐ Task" && app.notebook.selectedNote.title == "한글 🍎",
+              "Checklist covers selected lines and keeps the note title")
+        check(app.notebook.selectedNote.formatting?.first?.location == 2, "Adding checklist markers retains inline formatting")
+        editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+        editor.insertNewline(nil)
+        check(editor.string.hasSuffix("\n☐ "), "Return adds an unchecked checklist item")
+        editor.insertNewline(nil)
+        check(editor.string.hasSuffix("Task\n"), "Return on an empty checklist line ends the list")
+        app.newTab(nil)
+        let second = app.notebook.selectedID
+        app.newTab(nil)
+        let third = app.notebook.selectedID
+        let tabs = app.tabShelf.subviews.compactMap { $0 as? NoteTab }
+        let dragged = tabs.first { $0.noteID == third }!
+        let target = tabs.first { $0.noteID == first }!
+        let destination = app.tabShelf.convert(NSPoint(x: target.frame.minX + 9, y: target.frame.midY), to: nil)
+        dragged.titleButton.trackTabDrag?(destination, false)
+        check(target.dropEdge == .minX, "Dragging shows a destination marker before the target tab")
+        dragged.titleButton.trackTabDrag?(destination, true)
+        app.moveTab(first, relativeTo: second, after: true)
+        let reordered = try store.load()
+        check(reordered.notes.map(\.id) == [third, second, first] && reordered.selectedID == third,
+              "Tab insertion works in both directions, persists order, and keeps the active tab")
+    }
+
     static func checkCloseUndo(in directory: URL) throws {
         let store = NoteStore(url: directory.appendingPathComponent("CloseUndo/Notes.json"))
         let app = makeApp(store)
@@ -228,7 +275,7 @@ struct BehaviorTests {
         let delegate = makeApp(store)
         checkWindowRestore(delegate.window)
         check(delegate.storageError == nil && delegate.textView.string.isEmpty, "First launch starts with a blank tab")
-        check(!delegate.textView.isRichText && !delegate.textView.importsGraphics, "Editing stays plain text")
+        check(delegate.textView.isRichText && !delegate.textView.importsGraphics, "Formatting enabled without graphic attachments")
         edit(delegate.textView, text: firstText)
         check(try store.load().selectedNote.text == firstText, "Editing writes Unicode and newlines to disk before any quit callback")
         let firstButton = buttons(in: delegate.window.contentView!).first { $0.title == "첫 메모 📝" }
@@ -300,7 +347,21 @@ struct BehaviorTests {
 
         try checkDelayedClickAfterClose(in: directory)
         try checkOverflow(in: directory)
+        let windowMenu = NSApp.windowsMenu!
+        let closeWindowItem = windowMenu.items.first { $0.action == #selector(NSWindow.performClose(_:)) }!
+        check(closeWindowItem.keyEquivalent == "w" && closeWindowItem.keyEquivalentModifierMask == .command,
+              "Command-W is wired to close the window")
+        let noteMenu = NSApp.mainMenu!.items[1].submenu!
+        let closeTabItem = noteMenu.items.first { $0.action == #selector(AppDelegate.closeTab(_:)) }!
+        check(closeTabItem.keyEquivalentModifierMask == [.option, .command], "Option-Command-W closes a tab")
+        let closingApp = makeApp(NoteStore(url: directory.appendingPathComponent("window-close.json")))
+        edit(closingApp.textView, text: "Keep this note")
+        let selected = closingApp.notebook.selectedID
+        check(closingApp.windowShouldClose(closingApp.window), "Window close is allowed without terminating the app")
+        check(closingApp.notebook.notes.count == 1 && closingApp.notebook.selectedID == selected,
+              "Closing the window does not delete its active tab")
         try checkCloseUndo(in: directory)
+        try checkReorderingAndFormatting(in: directory)
         checkLanguages()
 
         let menu = app.mainMenu!.items[1].submenu!
