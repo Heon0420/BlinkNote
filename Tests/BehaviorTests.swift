@@ -66,12 +66,12 @@ struct BehaviorTests {
         let editor = app.textView!
         editor.setSelectedRange(NSRange(location: 0, length: editor.string.utf16.count))
         checklist.performClick(nil)
-        check(editor.string == "☐ 한글 🍎\n☐ Task" && app.notebook.selectedNote.title == "한글 🍎",
+        check(editor.string == "○ 한글 🍎\n○ Task" && app.notebook.selectedNote.title == "한글 🍎",
               "Checklist covers selected lines and keeps the note title")
         check(app.notebook.selectedNote.formatting?.first?.location == 2, "Adding checklist markers retains inline formatting")
         editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
         editor.insertNewline(nil)
-        check(editor.string.hasSuffix("\n☐ "), "Return adds an unchecked checklist item")
+        check(editor.string.hasSuffix("\n○ "), "Return adds an unchecked checklist item")
         editor.insertNewline(nil)
         check(editor.string.hasSuffix("Task\n"), "Return on an empty checklist line ends the list")
         app.newTab(nil)
@@ -139,6 +139,41 @@ struct BehaviorTests {
               "An edit after closing a tab is undone before reopening the tab")
         app.reopenClosedTab(nil)
         check(app.notebook.selectedID == second, "The reopen shortcut is available after text changes")
+    }
+
+    static func checkSearchDuplicateAndPin(in directory: URL) throws {
+        let store = NoteStore(url: directory.appendingPathComponent("SearchDuplicatePin/Notes.json"))
+        let app = makeApp(store)
+        let original = app.notebook.selectedID
+        let legacy = "할 일\n☐ Café 주문 📝\n☑ 완료"
+        app.textView.load(Note(text: legacy))
+        app.textView.didChangeText()
+        check(app.textView.string == "할 일\n○ Café 주문 📝\n◉ 완료",
+              "Legacy square checkboxes open as round controls without losing their state")
+        app.textView.setSelectedRange(NSRange(location: 0, length: 3))
+        app.toggleBold(nil)
+        let saved = try store.load().selectedNote
+        let hits = TabSearchMatch.find(" cafe ", in: [saved, Note(text: "다른 메모")])
+        let match = hits.first
+        check(hits.count == 1 && match?.id == original &&
+              match?.range.map { (saved.text as NSString).substring(with: $0) } == "Café",
+              "Tab search finds a body-only match and returns its UTF-16 range")
+        let appMenu = NSApp.mainMenu!.items[2].submenu!
+        let find = appMenu.items.first { $0.keyEquivalent == "f" && $0.keyEquivalentModifierMask == .command }
+        check(app.textView.usesFindBar && find?.tag == NSTextFinder.Action.showFindInterface.rawValue,
+              "Command-F is connected to the native find bar")
+        app.newTab(nil)
+        let originalTab = app.tabShelf.subviews.compactMap { $0 as? NoteTab }.first { $0.noteID == original }!
+        originalTab.onDuplicate?()
+        let duplicate = try store.load().selectedNote
+        check(duplicate.id != original && duplicate.text == saved.text && duplicate.formatting == saved.formatting &&
+              app.notebook.notes[1].id == duplicate.id, "Duplicating an inactive tab copies its checklist and styling to a new tab beside it")
+        edit(app.textView, text: "사본만 변경")
+        check(try store.load().notes.first?.text == saved.text, "Editing a duplicate does not change its source note")
+        app.toggleAlwaysOnTop(nil)
+        check(app.window.level == .floating, "Always on Top uses the floating window level")
+        app.toggleAlwaysOnTop(nil)
+        check(app.window.level == .normal, "Toggling Always on Top again restores the normal window level")
     }
 
     static func checkLanguages() {
@@ -390,6 +425,7 @@ struct BehaviorTests {
               "Closing the window does not delete its active tab")
         try checkCloseUndo(in: directory)
         try checkReorderingAndFormatting(in: directory)
+        try checkSearchDuplicateAndPin(in: directory)
         checkLanguages()
 
         let menu = app.mainMenu!.items[1].submenu!
