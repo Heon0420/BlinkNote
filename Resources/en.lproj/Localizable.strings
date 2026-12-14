@@ -61,3 +61,10 @@
 "restart_language" = "Language changes on next launch";
 "restart_detail" = "Quit and reopen BlinkNote to apply your language choice.";
 "settings" = "Settings…";
+"check_updates" = "Check for Updates…";
+"auto_updates" = "Install Updates Automatically";
+"close_window" = "Close Window";
+"format" = "Format";
+"bold" = "Bold";
+"underline" = "Underline";
+"checklist" = "Checklist";
