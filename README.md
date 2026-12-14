@@ -22,6 +22,15 @@ Full-featured note-taking apps can feel unnecessarily complex when all you need 
 
 No unnecessary features. Just a simple place to write.
 
+## What’s new in 1.2
+
+[Download BlinkNote 1.2 for Apple Silicon](https://github.com/Heon0420/BlinkNote/releases/tag/v1.2)
+
+- Use **⌘F** to find text in the current note, or **⇧⌘F** to search titles and contents across all tabs.
+- Choose **Window → Always on Top** to keep BlinkNote above other windows.
+- Right-click a tab and choose **Duplicate Tab** to copy its text, formatting, and checklist.
+- Checklists show an open circle for pending items and a filled-center circle for completed items. Existing checklist states carry over.
+
 ## What’s new in 1.1.1
 
 [Download BlinkNote 1.1.1 for Apple Silicon](https://github.com/Heon0420/BlinkNote/releases/tag/v1.1.1)

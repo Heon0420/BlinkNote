@@ -1,4 +1,11 @@
-# BlinkNote 1.1.1
+# BlinkNote 1.2
+
+- Find text in the current note with ⌘F. Search all tab titles and contents with ⇧⌘F or the magnifying glass.
+- Keep the window above other apps with Window → Always on Top.
+- Duplicate a tab from its context menu, including its formatting and checklist.
+- Checklists use open circles for pending items and filled-center circles for completed items.
+
+## BlinkNote 1.1.1
 
 - Drag a tab to move it with the pointer. Neighboring tabs slide aside and the new order is saved when you drop it.
 - Bold, underline, and checklist controls are available in a formatting bar below the tabs. Their keyboard shortcuts are still available.
