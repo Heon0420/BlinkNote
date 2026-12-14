@@ -49,23 +49,43 @@ final class ChromeRule: NSView {
     }
 }
 
+enum TabDragEvent {
+    case began(NSPoint)
+    case moved(NSPoint)
+    case ended(NSPoint)
+}
+
 final class TabTitleButton: NSButton {
-    var trackTabDrag: ((NSPoint, Bool) -> Void)?
+    var trackTabDrag: ((TabDragEvent) -> Void)?
+    private var mouseDownPoint: NSPoint?
+    private var dragging = false
 
     override func mouseDown(with event: NSEvent) {
-        guard isEnabled, let trackTabDrag else { super.mouseDown(with: event); return }
-        let initial = event.locationInWindow
-        var dragging = false
-        while let next = NSApp.nextEvent(matching: [.leftMouseDragged, .leftMouseUp],
-                                         until: .distantFuture, inMode: .eventTracking, dequeue: true) {
-            let point = next.locationInWindow
-            if next.type == .leftMouseUp {
-                if dragging { trackTabDrag(point, true) }
-                else if bounds.contains(convert(point, from: nil)) { performClick(nil) }
-                return
-            }
-            if !dragging { dragging = hypot(point.x - initial.x, point.y - initial.y) >= 5 }
-            if dragging { trackTabDrag(point, false) }
+        guard isEnabled, trackTabDrag != nil else { super.mouseDown(with: event); return }
+        mouseDownPoint = event.locationInWindow
+        dragging = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let initial = mouseDownPoint else { return }
+        let point = event.locationInWindow
+        if !dragging {
+            guard hypot(point.x - initial.x, point.y - initial.y) >= 5 else { return }
+            dragging = true
+            trackTabDrag?(.began(initial))
+        }
+        trackTabDrag?(.moved(point))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard mouseDownPoint != nil else { return }
+        mouseDownPoint = nil
+        let point = event.locationInWindow
+        if dragging {
+            dragging = false
+            trackTabDrag?(.ended(point))
+        } else if let tab = superview, tab.bounds.contains(tab.convert(point, from: nil)) {
+            performClick(nil)
         }
     }
 }
@@ -74,7 +94,12 @@ final class NoteTab: NSView {
     static let size = NSSize(width: 148, height: 32)
     let titleButton = TabTitleButton(frame: .zero)
     var noteID: UUID?
-    var dropEdge: NSRectEdge? { didSet { needsDisplay = true } }
+    var isDragging = false {
+        didSet {
+            layer?.zPosition = isDragging ? 1 : 0
+            needsDisplay = true
+        }
+    }
     let closeButton = NSButton(title: "", target: nil, action: nil)
     private let onSelect: () -> Void
     private let onClose: () -> Void
@@ -94,6 +119,7 @@ final class NoteTab: NSView {
         self.onSelect = onSelect
         self.onClose = onClose
         super.init(frame: NSRect(origin: .zero, size: Self.size))
+        wantsLayer = true
         setAccessibilityElement(false)
 
         titleButton.target = self
@@ -149,7 +175,13 @@ final class NoteTab: NSView {
         onClose()
     }
 
-    override func mouseDown(with event: NSEvent) { selectTab() }
+    override func mouseDown(with event: NSEvent) {
+        guard !isClosing else { return }
+        titleButton.mouseDown(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) { titleButton.mouseDragged(with: event) }
+    override func mouseUp(with event: NSEvent) { titleButton.mouseUp(with: event) }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         isClosing ? nil : super.hitTest(point)
@@ -181,20 +213,14 @@ final class NoteTab: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let accent = NSColor.controlAccentColor
         let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 9, yRadius: 9)
-        let fill = isSelected ? accent.withAlphaComponent(0.16) : NSColor.labelColor.withAlphaComponent(hovering ? 0.105 : 0.042)
+        let fill: NSColor
+        if isDragging {
+            fill = NSColor.windowBackgroundColor.blended(withFraction: 0.20, of: accent) ?? .controlBackgroundColor
+        } else {
+            fill = isSelected ? accent.withAlphaComponent(0.16) : NSColor.labelColor.withAlphaComponent(hovering ? 0.105 : 0.042)
+        }
         fill.setFill()
         shape.fill()
-        if let dropEdge {
-            let line: NSRect
-            switch dropEdge {
-            case .minX: line = NSRect(x: 0, y: 4, width: 3, height: bounds.height - 8)
-            case .maxX: line = NSRect(x: bounds.width - 3, y: 4, width: 3, height: bounds.height - 8)
-            case .maxY: line = NSRect(x: 5, y: bounds.height - 3, width: bounds.width - 10, height: 3)
-            default: line = NSRect(x: 5, y: 0, width: bounds.width - 10, height: 3)
-            }
-            accent.setFill()
-            NSBezierPath(roundedRect: line, xRadius: 1.5, yRadius: 1.5).fill()
-        }
         if isSelected {
             let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
             accent.withAlphaComponent(highContrast ? 0.85 : 0.46).setStroke()
@@ -207,6 +233,7 @@ final class NoteTab: NSView {
 
 @MainActor
 enum NoteMotion {
+    private static let tabMovement = "tabMovement"
     static var allowed: Bool { !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     static func enterTab(_ view: NSView) {
@@ -214,8 +241,26 @@ enum NoteMotion {
         animate(view, keyPath: "transform.translation.y", from: -4, to: 0, duration: 0.16)
     }
 
-    static func slideTab(_ view: NSView, from offset: CGFloat) {
-        animate(view, keyPath: "transform.translation.x", from: offset, to: 0, duration: 0.16)
+    static func displayedOrigin(of tab: NoteTab) -> NSPoint {
+        guard let transform = tab.layer?.presentation()?.transform else { return tab.frame.origin }
+        return NSPoint(x: tab.frame.minX + transform.m41,
+                       y: tab.frame.minY + (tab.superview?.isFlipped == true ? -transform.m42 : transform.m42))
+    }
+
+    static func moveTab(_ tab: NoteTab, to origin: NSPoint, animated: Bool) {
+        let previous = displayedOrigin(of: tab)
+        tab.layer?.removeAnimation(forKey: tabMovement)
+        tab.layer?.removeAnimation(forKey: "transform.translation.y")
+        tab.setFrameOrigin(origin)
+        guard animated, allowed, previous != origin else { return }
+        let dx = previous.x - origin.x
+        let dy = (previous.y - origin.y) * (tab.superview?.isFlipped == true ? -1 : 1)
+        let animation = CABasicAnimation(keyPath: "transform")
+        animation.fromValue = NSValue(caTransform3D: CATransform3DMakeTranslation(dx, dy, 0))
+        animation.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+        animation.duration = 0.20
+        animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        tab.layer?.add(animation, forKey: tabMovement)
     }
 
     static func exitTab(_ tab: NoteTab) {
