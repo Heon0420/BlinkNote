@@ -141,6 +141,34 @@ struct BehaviorTests {
         check(app.notebook.selectedID == second, "The reopen shortcut is available after text changes")
     }
 
+    static func checkNumberedLists(in directory: URL) throws {
+        let store = NoteStore(url: directory.appendingPathComponent("NumberedLists/Notes.json"))
+        let app = makeApp(store)
+        let editor = app.textView!
+        func returnAfter(_ text: String) {
+            edit(editor, text: text)
+            editor.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
+            let undo = editor.noteUndoManager
+            undo.beginUndoGrouping()
+            editor.insertNewline(nil)
+            editor.breakUndoCoalescing()
+            undo.endUndoGrouping()
+        }
+        returnAfter("1.")
+        check(editor.string == "1.\n2. ", "Return after a bare number starts the next list item")
+        app.undoAction(nil)
+        check(editor.string == "1.", "One undo removes the continuation")
+        returnAfter("1. 첫 번째\n2. 두 번째 📝")
+        check(try store.load().selectedNote.text == "1. 첫 번째\n2. 두 번째 📝\n3. ",
+              "Numbered list continuation uses the previous number and is autosaved")
+        editor.insertNewline(nil)
+        check(editor.string == "1. 첫 번째\n2. 두 번째 📝\n", "Return on an empty numbered item ends the list")
+        returnAfter("  9. Ninth")
+        check(editor.string == "  9. Ninth\n  10. ", "Numbered lists preserve indentation and cross digit boundaries")
+        returnAfter("1.2")
+        check(editor.string == "1.2\n", "A decimal is not a list marker")
+    }
+
     static func checkSearchDuplicateAndPin(in directory: URL) throws {
         let store = NoteStore(url: directory.appendingPathComponent("SearchDuplicatePin/Notes.json"))
         let app = makeApp(store)
@@ -412,11 +440,12 @@ struct BehaviorTests {
         try checkOverflow(in: directory)
         let windowMenu = NSApp.windowsMenu!
         let closeWindowItem = windowMenu.items.first { $0.action == #selector(NSWindow.performClose(_:)) }!
-        check(closeWindowItem.keyEquivalent == "w" && closeWindowItem.keyEquivalentModifierMask == .command,
-              "Command-W is wired to close the window")
+        check(closeWindowItem.keyEquivalent == "w" && closeWindowItem.keyEquivalentModifierMask == [.option, .command],
+              "Option-Command-W is wired to close the window")
         let noteMenu = NSApp.mainMenu!.items[1].submenu!
         let closeTabItem = noteMenu.items.first { $0.action == #selector(AppDelegate.closeTab(_:)) }!
-        check(closeTabItem.keyEquivalentModifierMask == [.option, .command], "Option-Command-W closes a tab")
+        check(closeTabItem.keyEquivalent == "w" && closeTabItem.keyEquivalentModifierMask == .command,
+              "Command-W closes the active tab")
         let closingApp = makeApp(NoteStore(url: directory.appendingPathComponent("window-close.json")))
         edit(closingApp.textView, text: "Keep this note")
         let selected = closingApp.notebook.selectedID
@@ -425,6 +454,7 @@ struct BehaviorTests {
               "Closing the window does not delete its active tab")
         try checkCloseUndo(in: directory)
         try checkReorderingAndFormatting(in: directory)
+        try checkNumberedLists(in: directory)
         try checkSearchDuplicateAndPin(in: directory)
         checkLanguages()
 
