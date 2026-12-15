@@ -22,6 +22,14 @@ Full-featured note-taking apps can feel unnecessarily complex when all you need 
 
 No unnecessary features. Just a simple place to write.
 
+## What’s new in 1.2.1
+
+[Download BlinkNote 1.2.1 for Apple Silicon](https://github.com/Heon0420/BlinkNote/releases/tag/v1.2.1)
+
+- The tab row and formatting bar are more compact.
+- **⌘W** closes the active tab, **⌥⌘W** closes the window, and **⌘Z** reopens a just-closed tab.
+- Type `1.` and press Return to start the next numbered item. Press Return on an empty item to end the list.
+
 ## What’s new in 1.2
 
 [Download BlinkNote 1.2 for Apple Silicon](https://github.com/Heon0420/BlinkNote/releases/tag/v1.2)
@@ -46,7 +54,7 @@ No unnecessary features. Just a simple place to write.
 ## Highlights
 
 - Capture notes in tabs. Each tab takes its title from the first line of the note.
-- Close a tab with **⌥⌘W** and bring it back with **⌘Z**. **⇧⌘T** reopens a closed tab even after you’ve edited another note. Closed-tab history is kept for the current session.
+- Close a tab with **⌘W** and bring it back with **⌘Z**. **⇧⌘T** reopens a closed tab even after you’ve edited another note. Closed-tab history is kept for the current session.
 - Export the current note as UTF-8 text with **⌘S**.
 - Use English, Korean, Simplified or Traditional Chinese, Japanese, or Spanish. The first launch follows the system’s primary language and falls back to English. To override it, choose **BlinkNote → Settings…** (⌘,), select a language, save, then reopen the app.
 

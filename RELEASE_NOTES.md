@@ -1,4 +1,10 @@
-# BlinkNote 1.2
+# BlinkNote 1.2.1
+
+- Make the tab and formatting bars more compact.
+- Close the active tab with ⌘W. Close the window with ⌥⌘W.
+- Continue numbered lists with Return. Press Return again on an empty numbered item to end the list.
+
+## BlinkNote 1.2
 
 - Find text in the current note with ⌘F. Search all tab titles and contents with ⇧⌘F or the magnifying glass.
 - Keep the window above other apps with Window → Always on Top.
