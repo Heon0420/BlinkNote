@@ -27,11 +27,73 @@ struct BehaviorTests {
         (view as? NSButton).map { [$0] } ?? view.subviews.flatMap { buttons(in: $0) }
     }
 
-    static func makeApp(_ store: NoteStore) -> AppDelegate {
+    static var sessions: [AppDelegate] = []
+    static func makeApp(_ store: NoteStore) -> NoteController {
         let delegate = AppDelegate(store: store)
-        delegate.buildMenu()
-        delegate.buildWindow()
-        return delegate
+        sessions.append(delegate)
+        delegate.active.buildMenu()
+        delegate.controllers.forEach { $0.buildWindow() }
+        return delegate.active
+    }
+
+    static func checkWindows(in directory: URL) throws {
+        let store = NoteStore(url: directory.appendingPathComponent("multi/Notes.json"))
+        let first = makeApp(store)
+        let session = first.owner
+        first.window.makeKeyAndOrderFront(nil)
+        let shelf = first.tabShelf
+        let plus = buttons(in: shelf).first { $0.identifier?.rawValue == "addTab" }!
+        let initialX = plus.frame.minX
+        check(initialX == shelf.subviews.compactMap { $0 as? NoteTab }.first!.frame.maxX + 5,
+              "Add button starts beside the first tab")
+        edit(first.textView, text: "A")
+        plus.performClick(nil)
+        check(plus.frame.minX > initialX, "Add button follows the last visible tab")
+        edit(first.textView, text: "B 한글")
+        let editor = first.textView!
+        editor.setSelectedRange(NSRange(location: 0, length: 1))
+        first.toggleBold(nil)
+        let moved = first.notebook.selectedID
+        let tab = shelf.subviews.compactMap { $0 as? NoteTab }.first { $0.noteID == moved }!
+        let start = tab.convert(NSPoint(x: 32, y: 14), to: nil)
+        let outside = NSPoint(x: -60, y: 150)
+        let track = tab.titleButton.trackTabDrag!
+        track(.began(start))
+        track(.moved(outside))
+        check(tab.alphaValue < 1 && session.controllers.count == 1, "Dragging outside previews without changing ownership")
+        track(.moved(start))
+        track(.ended(start))
+        check(tab.alphaValue == 1 && session.controllers.count == 1, "Dragging back cancels detachment")
+        track(.began(start))
+        track(.moved(outside))
+        track(.ended(outside))
+        let second = session.active
+        check(session.controllers.count == 2 && first.textView.string == "A" && second.textView === editor &&
+              second.notebook.selectedID == moved && second.notebook.selectedNote.formatting?.first?.bold == true,
+              "Dropping outside transfers the editor and formatting exactly once")
+        edit(second.textView, text: "B edited")
+        edit(first.textView, text: "A edited")
+        let restored = AppDelegate(store: store)
+        check(restored.controllers.map { $0.notebook.selectedNote.text } == ["A edited", "B edited"],
+              "Independent edits reload into two notebooks")
+        let dock = session.applicationDockMenu(NSApp)!.items.first!
+        check(NSApp.sendAction(dock.action!, to: dock.target, from: dock) && session.controllers.count == 3 &&
+              session.active.textView.string.isEmpty, "Dock action opens a new blank window")
+        let third = session.active
+        let newTab = NSApp.mainMenu!.items[1].submenu!.items.first { $0.keyEquivalent == "t" }!
+        check(newTab.target === third, "New tab shortcut targets the active window")
+        third.window.close()
+        check(session.controllers.count == 2, "Closing a blank window leaves the other windows intact")
+        second.window.close()
+        check(session.controllers.count == 1 && first.notebook.notes.count == 2 &&
+              first.notebook.notes[1].text == "B edited", "Closing a populated window returns its tabs safely")
+        first.selectTab(at: 1)
+        edit(first.textView, text: "returned")
+        check(try store.load().selectedNote.text == "returned", "Returned editor continues autosaving")
+        for _ in 0..<7 { first.newTab(nil) }
+        check(!shelf.hiddenIDs.isEmpty && plus.frame.maxX == shelf.bounds.width - 10,
+              "The add button stays pinned when tabs overflow")
+        first.window.close()
     }
 
     static func checkReorderingAndFormatting(in directory: URL) throws {
@@ -381,7 +443,7 @@ struct BehaviorTests {
         check(firstID != secondID && delegate.textView.string.isEmpty, "New tab leaves the old one intact and supplies a blank editor")
         edit(delegate.textView, text: secondText)
         let export = directory.appendingPathComponent(delegate.notebook.selectedNote.exportName)
-        try AppDelegate.writeText(delegate.notebook.selectedNote.text, to: export)
+        try NoteController.writeText(delegate.notebook.selectedNote.text, to: export)
         check(try Data(contentsOf: export) == Data(secondText.utf8), "Export has exact UTF-8 text from only the current tab")
         try delegate.panel(self, validate: export)
         check((try? delegate.panel(self, validate: export.deletingPathExtension().appendingPathExtension("rtf"))) == nil,
@@ -428,7 +490,7 @@ struct BehaviorTests {
               "Closing an inactive tab preserves the active note and editor instance")
         delegate.closeTab(nil)
         check(try store.load().notes.count == 1 && delegate.textView.string.isEmpty, "Closing the last tab leaves a blank editor")
-        check(delegate.applicationShouldTerminate(app) == .terminateNow, "Quit is permitted after successful saving")
+        check(delegate.owner.applicationShouldTerminate(app) == .terminateNow, "Quit is permitted after successful saving")
 
         try Data("invalid JSON".utf8).write(to: store.url)
         let corrupt = makeApp(store)
@@ -443,7 +505,7 @@ struct BehaviorTests {
         check(closeWindowItem.keyEquivalent == "w" && closeWindowItem.keyEquivalentModifierMask == [.option, .command],
               "Option-Command-W is wired to close the window")
         let noteMenu = NSApp.mainMenu!.items[1].submenu!
-        let closeTabItem = noteMenu.items.first { $0.action == #selector(AppDelegate.closeTab(_:)) }!
+        let closeTabItem = noteMenu.items.first { $0.action == #selector(NoteController.closeTab(_:)) }!
         check(closeTabItem.keyEquivalent == "w" && closeTabItem.keyEquivalentModifierMask == .command,
               "Command-W closes the active tab")
         let closingApp = makeApp(NoteStore(url: directory.appendingPathComponent("window-close.json")))
@@ -452,6 +514,7 @@ struct BehaviorTests {
         check(closingApp.windowShouldClose(closingApp.window), "Window close is allowed without terminating the app")
         check(closingApp.notebook.notes.count == 1 && closingApp.notebook.selectedID == selected,
               "Closing the window does not delete its active tab")
+        try checkWindows(in: directory)
         try checkCloseUndo(in: directory)
         try checkReorderingAndFormatting(in: directory)
         try checkNumberedLists(in: directory)
@@ -459,7 +522,7 @@ struct BehaviorTests {
         checkLanguages()
 
         let menu = app.mainMenu!.items[1].submenu!
-        check(menu.items.contains { $0.keyEquivalent == "s" && $0.action == #selector(AppDelegate.saveText(_:)) }, "Cmd+S is connected to the export action")
-        check(menu.items.contains { $0.keyEquivalent == "t" && $0.action == #selector(AppDelegate.newTab(_:)) }, "Cmd+T is connected to the new-tab action")
+        check(menu.items.contains { $0.keyEquivalent == "s" && $0.action == #selector(NoteController.saveText(_:)) }, "Cmd+S is connected to the export action")
+        check(menu.items.contains { $0.keyEquivalent == "t" && $0.action == #selector(NoteController.newTab(_:)) }, "Cmd+T is connected to the new-tab action")
     }
 }
