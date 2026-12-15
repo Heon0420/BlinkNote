@@ -130,7 +130,7 @@ final class TabShelf: NSView, NSPopoverDelegate {
             overflowButton.toolTip = label
             overflowButton.setAccessibilityLabel(label)
             overflowButton.frame = NSRect(x: bounds.width - inset - overflowWidth,
-                                          y: (bounds.height - 28) / 2, width: overflowWidth, height: 28)
+                                          y: (bounds.height - 24) / 2, width: overflowWidth, height: 24)
         }
         if popover.isShown, hiddenIDs != oldHiddenIDs,
            !committingOverflowOrder || Set(hiddenIDs) != Set(oldHiddenIDs) {
@@ -267,7 +267,7 @@ final class TabShelf: NSView, NSPopoverDelegate {
         let hidden = Set(hiddenIDs)
         let items = notes.filter { hidden.contains($0.id) }
         let width: CGFloat = 286
-        let lineHeight: CGFloat = 36
+        let lineHeight = NoteTab.size.height + 4
         let titleHeight: CGFloat = 36
         let listHeight = CGFloat(items.count) * lineHeight
         let viewport = min(listHeight, 8 * lineHeight)

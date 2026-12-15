@@ -136,18 +136,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             tabBar.topAnchor.constraint(equalTo: content.topAnchor),
             tabBar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             tabBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            tabBar.heightAnchor.constraint(equalToConstant: 48),
+            tabBar.heightAnchor.constraint(equalToConstant: 40),
             tabShelf.topAnchor.constraint(equalTo: tabBar.topAnchor),
             tabShelf.bottomAnchor.constraint(equalTo: tabBar.bottomAnchor),
             tabShelf.leadingAnchor.constraint(equalTo: tabBar.leadingAnchor),
             tabShelf.trailingAnchor.constraint(equalTo: searchTabs.leadingAnchor, constant: -4),
             searchTabs.centerYAnchor.constraint(equalTo: tabBar.centerYAnchor),
             searchTabs.widthAnchor.constraint(equalToConstant: 30),
-            searchTabs.heightAnchor.constraint(equalToConstant: 28),
+            searchTabs.heightAnchor.constraint(equalToConstant: 24),
             searchTabs.trailingAnchor.constraint(equalTo: addTab.leadingAnchor, constant: -5),
             addTab.centerYAnchor.constraint(equalTo: tabBar.centerYAnchor),
             addTab.widthAnchor.constraint(equalToConstant: 30),
-            addTab.heightAnchor.constraint(equalToConstant: 28),
+            addTab.heightAnchor.constraint(equalToConstant: 24),
             addTab.trailingAnchor.constraint(equalTo: tabBar.trailingAnchor, constant: -12),
             topDivider.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
             topDivider.leadingAnchor.constraint(equalTo: content.leadingAnchor),
@@ -155,7 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             formatBar.topAnchor.constraint(equalTo: topDivider.bottomAnchor),
             formatBar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             formatBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            formatBar.heightAnchor.constraint(equalToConstant: 38),
+            formatBar.heightAnchor.constraint(equalToConstant: 30),
             formatDivider.topAnchor.constraint(equalTo: formatBar.bottomAnchor),
             formatDivider.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             formatDivider.trailingAnchor.constraint(equalTo: content.trailingAnchor),
@@ -653,7 +653,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         noteMenu.addItem(withTitle: L10n.text("new_tab"), action: #selector(newTab(_:)), keyEquivalent: "t").target = self
         noteMenu.addItem(withTitle: L10n.text("duplicate_tab"), action: #selector(duplicateActiveTab(_:)), keyEquivalent: "").target = self
         let closeTabItem = noteMenu.addItem(withTitle: L10n.text("close_tab"), action: #selector(closeTab(_:)), keyEquivalent: "w")
-        closeTabItem.keyEquivalentModifierMask = [.command, .option]
         closeTabItem.target = self
         let reopen = noteMenu.addItem(withTitle: L10n.text("reopen_tab"), action: #selector(reopenClosedTab(_:)), keyEquivalent: "t")
         reopen.keyEquivalentModifierMask = [.command, .shift]
@@ -711,7 +710,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         bar.addItem(windowItem)
         windowMenu.addItem(withTitle: L10n.text("minimize"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windowMenu.addItem(withTitle: L10n.text("zoom"), action: #selector(NSWindow.zoom(_:)), keyEquivalent: "")
-        windowMenu.addItem(withTitle: L10n.text("close_window"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let closeWindow = windowMenu.addItem(withTitle: L10n.text("close_window"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        closeWindow.keyEquivalentModifierMask = [.command, .option]
         windowMenu.addItem(.separator())
         windowMenu.addItem(withTitle: L10n.text("always_on_top"), action: #selector(toggleAlwaysOnTop(_:)), keyEquivalent: "").target = self
         NSApp.windowsMenu = windowMenu

@@ -4,6 +4,7 @@ final class ScratchTextView: NSTextView {
     let noteUndoManager = UndoManager()
     private static let regular = NSFont.monospacedSystemFont(ofSize: 15, weight: .regular)
     private static let bold = NSFont.monospacedSystemFont(ofSize: 15, weight: .bold)
+    private static let numberedPrefix = try! NSRegularExpression(pattern: #"^([ \t]*)([0-9]+)\.(?:[ \t]+|$)"#)
     override func paste(_ sender: Any?) { pasteAsPlainText(sender) }
 
     func load(_ note: Note) {
@@ -113,17 +114,35 @@ final class ScratchTextView: NSTextView {
         guard !hasMarkedText(), caret.length == 0 else { super.insertNewline(sender); return }
         let line = whole.lineRange(for: caret)
         let content = whole.substring(with: line).trimmingCharacters(in: .newlines)
-        guard ChecklistMarker.state(of: String(content.prefix(2))) != nil,
-              caret.location == line.location + (content as NSString).length else {
+        let text = content as NSString
+        guard caret.location == line.location + text.length else {
             super.insertNewline(sender)
             return
         }
-        let emptyItem = content.dropFirst(2).allSatisfy(\.isWhitespace)
-        let range = emptyItem ? NSRange(location: line.location, length: (content as NSString).length) : caret
+        let next: String
+        let emptyItem: Bool
+        let action: String
+        if ChecklistMarker.state(of: String(content.prefix(2))) != nil {
+            next = ChecklistMarker.open + " "
+            emptyItem = content.dropFirst(2).allSatisfy(\.isWhitespace)
+            action = L10n.text("checklist")
+        } else if let prefix = Self.numberedPrefix.firstMatch(in: content, range: NSRange(location: 0, length: text.length)),
+                  let number = Int(text.substring(with: prefix.range(at: 2))), number < Int.max {
+            let indent = text.substring(with: prefix.range(at: 1))
+            next = "\(indent)\(number + 1). "
+            // A bare marker starts a list. A marker followed only by spaces ends it.
+            let numberEnd = NSMaxRange(prefix.range(at: 2)) + 1
+            emptyItem = NSMaxRange(prefix.range) == text.length && text.length > numberEnd
+            action = L10n.text("numbered_list")
+        } else {
+            super.insertNewline(sender)
+            return
+        }
+        let range = emptyItem ? NSRange(location: line.location, length: text.length) : caret
         let attributes: [NSAttributedString.Key: Any] = [.font: Self.regular, .foregroundColor: NSColor.textColor]
-        let replacement = NSAttributedString(string: emptyItem ? "" : "\n" + ChecklistMarker.open + " ", attributes: attributes)
+        let replacement = NSAttributedString(string: emptyItem ? "" : "\n" + next, attributes: attributes)
         let selection = NSRange(location: range.location + replacement.length, length: 0)
-        applyEdit(in: range, replacement: replacement, selection: selection, action: L10n.text("checklist"))
+        applyEdit(in: range, replacement: replacement, selection: selection, action: action)
     }
 
     override func mouseDown(with event: NSEvent) {
