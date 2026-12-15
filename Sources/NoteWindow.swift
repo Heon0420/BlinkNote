@@ -51,7 +51,7 @@ struct WindowPlacement {
         return (-12...44).contains(horizontalGap) && (-12...44).contains(verticalGap)
     }
 
-    private static func fit(_ frame: NSRect, inside area: NSRect) -> NSRect {
+    static func fit(_ frame: NSRect, inside area: NSRect) -> NSRect {
         let width = min(frame.width, area.width)
         let height = min(frame.height, area.height)
         return NSRect(x: min(max(frame.minX, area.minX), area.maxX - width),

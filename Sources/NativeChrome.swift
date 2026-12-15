@@ -250,13 +250,13 @@ enum NoteMotion {
         animate(view, keyPath: "transform.translation.y", from: -4, to: 0, duration: 0.16)
     }
 
-    static func displayedOrigin(of tab: NoteTab) -> NSPoint {
+    static func displayedOrigin(of tab: NSView) -> NSPoint {
         guard let transform = tab.layer?.presentation()?.transform else { return tab.frame.origin }
         return NSPoint(x: tab.frame.minX + transform.m41,
                        y: tab.frame.minY + (tab.superview?.isFlipped == true ? -transform.m42 : transform.m42))
     }
 
-    static func moveTab(_ tab: NoteTab, to origin: NSPoint, animated: Bool) {
+    static func moveTab(_ tab: NSView, to origin: NSPoint, animated: Bool) {
         let previous = displayedOrigin(of: tab)
         tab.layer?.removeAnimation(forKey: tabMovement)
         tab.layer?.removeAnimation(forKey: "transform.translation.y")
