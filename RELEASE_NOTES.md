@@ -1,4 +1,11 @@
-# BlinkNote 1.2.1
+# BlinkNote 1.3
+
+- Open independent windows with Shift-Command-N or New Tab in the Dock menu.
+- Drag a tab outside its window to preview it and release to open it in a separate window. Bring it back before releasing to cancel.
+- Restore each window’s tabs automatically. Closing a window returns its notes to a remaining window.
+- Keep the + button beside the tabs until the row fills, then pin it in the upper-right corner.
+
+## BlinkNote 1.2.1
 
 - Make the tab and formatting bars more compact.
 - Close the active tab with ⌘W. Close the window with ⌥⌘W.

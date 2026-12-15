@@ -22,31 +22,23 @@ Full-featured note-taking apps can feel unnecessarily complex when all you need 
 
 No unnecessary features. Just a simple place to write.
 
-## What’s new in 1.2.1
+## What’s new in 1.3
 
-[Download BlinkNote 1.2.1 for Apple Silicon](https://github.com/Heon0420/BlinkNote/releases/tag/v1.2.1)
+[Download BlinkNote 1.3 for Apple Silicon](https://github.com/Heon0420/BlinkNote/releases/download/v1.3/BlinkNote-1.3-AppleSilicon.dmg)
 
-- The tab row and formatting bar are more compact.
-- **⌘W** closes the active tab, **⌥⌘W** closes the window, and **⌘Z** reopens a just-closed tab.
-- Type `1.` and press Return to start the next numbered item. Press Return on an empty item to end the list.
+- Open a separate window with **⇧⌘N** or right-click the running app in the Dock and choose **New Tab**.
+- Drag a tab outside its window to preview the note. Release to open it in a new window, or drag it back to cancel.
+- BlinkNote restores each window’s tabs when you reopen the app. Closing one window moves its notes into a remaining window.
+- The **+** button follows the last tab and stays in the upper-right corner when the row fills up.
 
-## What’s new in 1.2
-
-[Download BlinkNote 1.2 for Apple Silicon](https://github.com/Heon0420/BlinkNote/releases/tag/v1.2)
-
-- Use **⌘F** to find text in the current note, or **⇧⌘F** to search titles and contents across all tabs.
-- Choose **Window → Always on Top** to keep BlinkNote above other windows.
-- Right-click a tab and choose **Duplicate Tab** to copy its text, formatting, and checklist.
-- Checklists show an open circle for pending items and a filled-center circle for completed items. Existing checklist states carry over.
-
-### Features
+## Features
 
 - Minimal and intuitive interface
-- Tabbed notes
+- Multiple windows with draggable tabs
 - Local autosave
 - Closed-tab recovery
 
-### Platform
+## Platform
 
 - macOS
 - Apple Silicon
@@ -55,6 +47,9 @@ No unnecessary features. Just a simple place to write.
 
 - Capture notes in tabs. Each tab takes its title from the first line of the note.
 - Close a tab with **⌘W** and bring it back with **⌘Z**. **⇧⌘T** reopens a closed tab even after you’ve edited another note. Closed-tab history is kept for the current session.
+- Search the current note with **⌘F** or the tabs in the current window with **⇧⌘F**.
+- Use bold, underline, checklists, and numbered lists.
+- Close the current window with **⌥⌘W**.
 - Export the current note as UTF-8 text with **⌘S**.
 - Use English, Korean, Simplified or Traditional Chinese, Japanese, or Spanish. The first launch follows the system’s primary language and falls back to English. To override it, choose **BlinkNote → Settings…** (⌘,), select a language, save, then reopen the app.
 
