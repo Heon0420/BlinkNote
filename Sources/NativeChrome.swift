@@ -91,7 +91,7 @@ final class TabTitleButton: NSButton {
 }
 
 final class NoteTab: NSView {
-    static let size = NSSize(width: 148, height: 32)
+    static let size = NSSize(width: 148, height: 28)
     let titleButton = TabTitleButton(frame: .zero)
     var noteID: UUID?
     var onDuplicate: (() -> Void)?
@@ -157,8 +157,8 @@ final class NoteTab: NSView {
 
     private func layoutButtons() {
         let closeX = max(0, bounds.width - 27)
-        titleButton.frame = NSRect(x: 20, y: 2, width: max(0, closeX - 21), height: 28)
-        closeButton.frame = NSRect(x: closeX, y: 4, width: 24, height: 24)
+        titleButton.frame = NSRect(x: 20, y: 1, width: max(0, closeX - 21), height: bounds.height - 2)
+        closeButton.frame = NSRect(x: closeX, y: (bounds.height - 24) / 2, width: 24, height: 24)
     }
 
     func setTitle(_ title: String) {
