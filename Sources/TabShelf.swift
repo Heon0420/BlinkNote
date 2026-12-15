@@ -13,6 +13,23 @@ final class TabShelf: NSView, NSPopoverDelegate {
         var destination: Int
     }
 
+    var onDetach: ((UUID, NSPoint) -> Void)?
+    private var preview: NSPanel?
+    private var addButton: NSButton?
+
+    private var searchButton: NSButton?
+
+    func installControls(add: NSButton, search: NSButton) {
+        addButton = add
+        searchButton = search
+        add.identifier = NSUserInterfaceItemIdentifier("addTab")
+        for button in [add, search] {
+            button.translatesAutoresizingMaskIntoConstraints = true
+            button.setFrameSize(NSSize(width: 30, height: 24))
+            addSubview(button)
+        }
+    }
+
     private let spacing: CGFloat = 5
     private let inset: CGFloat = 10
     private let minTabWidth: CGFloat = 112
@@ -86,7 +103,9 @@ final class TabShelf: NSView, NSPopoverDelegate {
 
     private func placeTabs(animated: Bool) {
         guard reorder?.surface !== self, !notes.isEmpty, bounds.width > 2 * inset else { return }
-        let available = bounds.width - 2 * inset
+        let reserve: CGFloat = addButton == nil ? 0 : 2 * (30 + spacing)
+        let available = bounds.width - 2 * inset - reserve
+        guard available > 0 else { return }
         let fullCapacity = max(1, Int((available + spacing) / (minTabWidth + spacing)))
         let needsOverflow = notes.count > fullCapacity
         let rowWidth = max(1, available - (needsOverflow ? overflowWidth + spacing : 0))
@@ -117,7 +136,18 @@ final class TabShelf: NSView, NSPopoverDelegate {
             x += width + spacing
         }
         // Keep keyboard and accessibility traversal in the same order as the visible slots.
-        let orderedSubviews: [NSView] = visibleTabs + subviews.filter { ($0 as? NoteTab)?.isClosing == true } + [overflowButton]
+        var orderedSubviews: [NSView] = visibleTabs + subviews.filter { ($0 as? NoteTab)?.isClosing == true } + [overflowButton]
+        if let addButton, let searchButton {
+            let right = bounds.width - inset - 30
+            let pinned = needsOverflow || x >= right - 30 - spacing || width < NoteTab.size.width
+            let y = (bounds.height - 24) / 2
+            let controls = pinned ? [searchButton, addButton] : [addButton, searchButton]
+            orderedSubviews.append(contentsOf: controls)
+            let left = pinned ? right - 30 - spacing : x
+            for (button, originX) in zip(controls, [left, right]) where button.frame.origin != NSPoint(x: originX, y: y) {
+                NoteMotion.moveTab(button, to: NSPoint(x: originX, y: y), animated: animated)
+            }
+        }
         if subviews != orderedSubviews { subviews = orderedSubviews }
 
         let oldHiddenIDs = hiddenIDs
@@ -129,7 +159,7 @@ final class TabShelf: NSView, NSPopoverDelegate {
             overflowButton.title = countText
             overflowButton.toolTip = label
             overflowButton.setAccessibilityLabel(label)
-            overflowButton.frame = NSRect(x: bounds.width - inset - overflowWidth,
+            overflowButton.frame = NSRect(x: bounds.width - inset - reserve - overflowWidth,
                                           y: (bounds.height - 24) / 2, width: overflowWidth, height: 24)
         }
         if popover.isShown, hiddenIDs != oldHiddenIDs,
@@ -168,7 +198,7 @@ final class TabShelf: NSView, NSPopoverDelegate {
         let candidates = surface.subviews.compactMap { $0 as? NoteTab }
             .filter { !$0.isClosing }
             .sorted { vertical ? $0.frame.minY < $1.frame.minY : $0.frame.minX < $1.frame.minX }
-        guard let index = candidates.firstIndex(of: tab), candidates.count > 1 else { return }
+        guard let index = candidates.firstIndex(of: tab), (candidates.count > 1 || onDetach != nil) else { return }
         let local = surface.convert(point, from: nil)
         let origin = NoteMotion.displayedOrigin(of: tab)
         reorder = Reorder(surface: surface, vertical: vertical, tab: tab, originalTabs: candidates,
@@ -178,8 +208,59 @@ final class TabShelf: NSView, NSPopoverDelegate {
         NoteMotion.moveTab(tab, to: origin, animated: false)
     }
 
+    private func outsidePoint(_ drag: Reorder, _ point: NSPoint) -> NSPoint? {
+        guard onDetach != nil, let window, let source = drag.surface.window else { return nil }
+        let screen = source.convertPoint(toScreen: point)
+        return window.frame.contains(screen) ? nil : screen
+    }
+
+    private func hidePreview() {
+        preview?.orderOut(nil)
+        preview = nil
+        reorder?.tab.alphaValue = 1
+    }
+
+    private func showPreview(_ tab: NoteTab, at point: NSPoint) {
+        if preview == nil {
+            let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 248, height: 126),
+                                styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.isReleasedWhenClosed = false
+            panel.ignoresMouseEvents = true
+            panel.level = .floating
+            panel.backgroundColor = .clear
+            panel.isOpaque = false
+            panel.hasShadow = true
+            let card = NSVisualEffectView(frame: panel.contentView!.bounds)
+            card.material = .popover
+            card.state = .active
+            card.wantsLayer = true
+            card.layer?.cornerRadius = 13
+            card.layer?.masksToBounds = true
+            let title = NSTextField(labelWithString: tab.titleButton.title)
+            title.font = .systemFont(ofSize: 13, weight: .semibold)
+            title.lineBreakMode = .byTruncatingTail
+            title.frame = NSRect(x: 14, y: 90, width: 220, height: 20)
+            card.addSubview(title)
+            let body = NSTextField(wrappingLabelWithString: String(notes.first { $0.id == tab.noteID }?.text.prefix(180) ?? ""))
+            body.textColor = .secondaryLabelColor
+            body.frame = NSRect(x: 14, y: 12, width: 220, height: 67)
+            card.addSubview(body)
+            panel.contentView = card
+            preview = panel
+            tab.alphaValue = 0.4
+            NoteMotion.enterTab(card)
+        }
+        preview?.setFrameTopLeftPoint(NSPoint(x: point.x - 84, y: point.y + 22))
+        if preview?.isVisible == false { preview?.orderFront(nil) }
+    }
+
     private func previewReorder(_ tab: NoteTab, at point: NSPoint) {
         guard var drag = reorder, drag.tab === tab, let first = drag.slots.first, let last = drag.slots.last else { return }
+        if let screen = outsidePoint(drag, point) {
+            showPreview(tab, at: screen)
+            return
+        }
+        if preview != nil { hidePreview() }
         let local = drag.surface.convert(point, from: nil)
         let source = drag.slots[drag.originalIndex]
         let origin: NSPoint
@@ -212,8 +293,15 @@ final class TabShelf: NSView, NSPopoverDelegate {
     }
 
     private func finishReorder(_ tab: NoteTab, at point: NSPoint) {
-        previewReorder(tab, at: point)
         guard let drag = reorder, drag.tab === tab else { return }
+        if let screen = outsidePoint(drag, point), let id = tab.noteID {
+            cancelReorder()
+            popover.close()
+            onDetach?(id, screen)
+            return
+        }
+        previewReorder(tab, at: point)
+        guard let drag = reorder else { return }
         reorder = nil
         tab.isDragging = false
         NoteMotion.moveTab(tab, to: drag.slots[drag.destination].origin, animated: true)
@@ -230,6 +318,7 @@ final class TabShelf: NSView, NSPopoverDelegate {
     }
 
     func cancelReorder() {
+        hidePreview()
         guard let drag = reorder else { return }
         reorder = nil
         drag.tab.isDragging = false

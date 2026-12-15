@@ -5,13 +5,141 @@ import Sparkle
 import UniformTypeIdentifiers
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate, NSOpenSavePanelDelegate, NSMenuItemValidation {
-    private(set) var window: NoteWindow!
-    private(set) var textView: ScratchTextView!
-    private(set) var notebook = Notebook()
-    private(set) var storageError: String?
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let store: NoteStore
     private var loadFailed = false
+    private(set) var storageError: String?
+    private(set) var controllers: [NoteController] = []
+    private weak var current: NoteController?
+    var active: NoteController { current ?? controllers[0] }
+
+    init(store: NoteStore = .local) {
+        self.store = store
+        super.init()
+        do {
+            controllers = try store.load().splitWindows().map { NoteController(owner: self, notebook: $0) }
+        } catch {
+            loadFailed = true
+            storageError = L10n.text("load_error")
+            controllers = [NoteController(owner: self, notebook: Notebook())]
+        }
+    }
+
+    #if !BLINKNOTE_TESTS
+    fileprivate lazy var updaterController = SPUStandardUpdaterController(
+        startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil
+    )
+
+    @objc fileprivate func toggleAutomaticUpdates(_ sender: Any?) {
+        let updater = updaterController.updater
+        updater.automaticallyDownloadsUpdates = !updater.automaticallyDownloadsUpdates
+    }
+    #endif
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        #if !BLINKNOTE_TESTS
+        if menuItem.action == #selector(toggleAutomaticUpdates(_:)) {
+            let updater = updaterController.updater
+            menuItem.state = updater.automaticallyDownloadsUpdates ? .on : .off
+            return updater.automaticallyChecksForUpdates
+        }
+        #endif
+        return true
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        controllers[0].buildMenu()
+        for controller in controllers {
+            controller.buildWindow()
+            if let current { controller.cascade(from: current.window) }
+            controller.present()
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        if let storageError { active.presentError(L10n.text("autosave_unavailable"), detail: storageError) }
+    }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        menu.addItem(withTitle: L10n.text("new_tab"), action: #selector(newWindow(_:)), keyEquivalent: "").target = self
+        return menu
+    }
+
+    @objc func newWindow(_ sender: Any?) {
+        open(Notebook(), editor: nil, at: nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    fileprivate func open(_ book: Notebook, editor: NSScrollView?, at point: NSPoint?) {
+        let previous = active
+        if !previous.window.isVisible && !previous.window.isMiniaturized { previous.present() }
+        let controller = NoteController(owner: self, notebook: book)
+        controllers.append(controller)
+        controller.adopt(editor, id: book.selectedID)
+        controller.buildWindow()
+        if let point {
+            controller.position(at: point)
+        } else {
+            controller.cascade(from: previous.window)
+        }
+        controller.present()
+        persist()
+    }
+
+    fileprivate func focus(_ controller: NoteController) {
+        current = controller
+        for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] {
+            for item in menu.items where item.target is NoteController {
+                item.target = controller
+            }
+        }
+    }
+
+    fileprivate func closed(_ controller: NoteController) {
+        guard controllers.count > 1 else { return }
+        controllers.removeAll { $0 === controller }
+        let destination = controllers.first { $0.window.isMainWindow } ?? controllers.last!
+        focus(destination)
+        destination.absorb(controller)
+        persist()
+    }
+
+    fileprivate func persist() {
+        guard !loadFailed else { return }
+        do {
+            try store.save(Notebook.snapshot(controllers.map(\.notebook)))
+            storageError = nil
+        } catch {
+            storageError = L10n.text("write_error")
+        }
+        controllers.forEach { $0.updateStorageStatus() }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        for controller in controllers where controller.textView != nil { controller.finishEditing() }
+        if storageError != nil { persist() }
+        if let storageError, controllers.contains(where: { $0.notebook.notes.contains { !$0.text.isEmpty } }) {
+            return active.confirmDiscard(L10n.text("unsaved"), detail: storageError,
+                                         button: L10n.text("quit_anyway")) ? .terminateNow : .terminateCancel
+        }
+        return .terminateNow
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { active.present() }
+        return false
+    }
+
+    func applicationShouldSaveApplicationState(_ app: NSApplication) -> Bool { false }
+    func applicationShouldRestoreApplicationState(_ app: NSApplication) -> Bool { false }
+}
+
+@MainActor
+final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate, NSOpenSavePanelDelegate, NSMenuItemValidation {
+    unowned let owner: AppDelegate
+    private(set) var window: NoteWindow!
+    private(set) var textView: ScratchTextView!
+    private(set) var notebook: Notebook
+    var storageError: String? { owner.storageError }
     private var editorHost: NSView!
     private var activeScrollView: NSScrollView?
     private var editors: [UUID: NSScrollView] = [:]
@@ -26,41 +154,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var preferTabUndo = false
     var confirmationHandler: (() -> Bool)?
 
-    init(store: NoteStore = .local) {
-        self.store = store
+    init(owner: AppDelegate, notebook: Notebook) {
+        self.owner = owner
+        self.notebook = notebook
         super.init()
         tabUndo.groupsByEvent = false
         tabUndo.levelsOfUndo = 50
-        do {
-            notebook = try store.load()
-        } catch {
-            loadFailed = true
-            storageError = L10n.text("load_error")
-        }
         NotificationCenter.default.addObserver(self, selector: #selector(undoDidChange(_:)),
                                                name: Notification.Name.NSUndoManagerDidUndoChange, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(undoDidChange(_:)),
                                                name: Notification.Name.NSUndoManagerDidRedoChange, object: nil)
     }
 
-    #if !BLINKNOTE_TESTS
-    private lazy var updaterController = SPUStandardUpdaterController(
-        startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil
-    )
-
-    @objc private func toggleAutomaticUpdates(_ sender: Any?) {
-        let updater = updaterController.updater
-        updater.automaticallyDownloadsUpdates = !updater.automaticallyDownloadsUpdates
-    }
-    #endif
-
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        buildMenu()
-        buildWindow()
+    fileprivate func present() {
+        owner.focus(self)
+        if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(textView)
-        NSApp.activate(ignoringOtherApps: true)
-        if let storageError { presentError(L10n.text("autosave_unavailable"), detail: storageError) }
+    }
+
+    fileprivate func cascade(from previous: NSWindow) {
+        let frame = previous.frame
+        window.cascadeTopLeft(from: NSPoint(x: frame.minX + 24, y: frame.maxY - 24))
+    }
+
+    fileprivate func position(at point: NSPoint) {
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? window.screen else { return }
+        var target = window.frame
+        target.origin = NSPoint(x: point.x - 84, y: point.y + 46 - target.height)
+        target = WindowPlacement.fit(target, inside: screen.visibleFrame)
+        window.setFrame(target, display: false)
+        if NoteMotion.allowed, let view = window.contentView {
+            view.wantsLayer = true
+            let grow = CABasicAnimation(keyPath: "transform.scale")
+            grow.fromValue = 0.91
+            grow.toValue = 1
+            grow.duration = 0.18
+            grow.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            view.layer?.add(grow, forKey: "expand")
+            NoteMotion.switchEditor(view)
+        }
+    }
+
+    fileprivate func adopt(_ scroll: NSScrollView?, id: UUID) {
+        guard let scroll else { return }
+        scroll.removeFromSuperview()
+        (scroll.documentView as? ScratchTextView)?.delegate = self
+        editors[id] = scroll
+    }
+
+    fileprivate func absorb(_ other: NoteController) {
+        // Closing a window never discards its notes.
+        for note in other.notebook.notes where !note.text.isEmpty || other.notebook.notes.count > 1 {
+            notebook.notes.append(note)
+            adopt(other.editors.removeValue(forKey: note.id), id: note.id)
+        }
+        tabShelf.update(notes: notebook.notes, selectedID: notebook.selectedID, animated: true)
+    }
+
+    private func detach(_ id: UUID, at point: NSPoint) {
+        guard let index = notebook.notes.firstIndex(where: { $0.id == id }) else { return }
+        finishEditing()
+        let note = notebook.notes.remove(at: index)
+        let editor = editors.removeValue(forKey: id)
+        if notebook.notes.isEmpty { notebook.notes.append(Note()) }
+        if notebook.selectedID == id {
+            notebook.selectedID = notebook.notes[min(index, notebook.notes.count - 1)].id
+            showCurrentTab(animated: true)
+        } else {
+            tabShelf.update(notes: notebook.notes, selectedID: notebook.selectedID, animated: true)
+        }
+        owner.open(Notebook(notes: [note], selectedID: id), editor: editor, at: point)
     }
 
     func buildWindow() {
@@ -93,11 +257,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         tabBar.addSubview(tabShelf)
 
         let addTab = tabControl("plus", label: L10n.text("new_tab"), action: #selector(newTab(_:)))
-        tabBar.addSubview(addTab)
+        tabShelf.onDetach = { [weak self] id, point in self?.detach(id, at: point) }
         let searchTabs = tabControl("magnifyingglass", label: L10n.text("find_in_tabs"), action: #selector(findInTabs(_:)))
         searchTabs.toolTip = "\(L10n.text("find_in_tabs")) (⇧⌘F)"
         searchTabsButton = searchTabs
-        tabBar.addSubview(searchTabs)
+        tabShelf.installControls(add: addTab, search: searchTabs)
         let topDivider = ChromeRule()
         let formatBar = makeFormatBar()
         let formatDivider = ChromeRule()
@@ -140,15 +304,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             tabShelf.topAnchor.constraint(equalTo: tabBar.topAnchor),
             tabShelf.bottomAnchor.constraint(equalTo: tabBar.bottomAnchor),
             tabShelf.leadingAnchor.constraint(equalTo: tabBar.leadingAnchor),
-            tabShelf.trailingAnchor.constraint(equalTo: searchTabs.leadingAnchor, constant: -4),
-            searchTabs.centerYAnchor.constraint(equalTo: tabBar.centerYAnchor),
-            searchTabs.widthAnchor.constraint(equalToConstant: 30),
-            searchTabs.heightAnchor.constraint(equalToConstant: 24),
-            searchTabs.trailingAnchor.constraint(equalTo: addTab.leadingAnchor, constant: -5),
-            addTab.centerYAnchor.constraint(equalTo: tabBar.centerYAnchor),
-            addTab.widthAnchor.constraint(equalToConstant: 30),
-            addTab.heightAnchor.constraint(equalToConstant: 24),
-            addTab.trailingAnchor.constraint(equalTo: tabBar.trailingAnchor, constant: -12),
+            tabShelf.trailingAnchor.constraint(equalTo: tabBar.trailingAnchor),
             topDivider.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
             topDivider.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             topDivider.trailingAnchor.constraint(equalTo: content.trailingAnchor),
@@ -296,6 +452,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
     private func showCurrentTab(animated: Bool = false) {
         let note = notebook.selectedNote
+        window.title = note.text.isEmpty ? "BlinkNote" : note.title + " — BlinkNote"
         let scrollView = editors[note.id] ?? makeEditor(for: note)
         editors[note.id] = scrollView
         activeScrollView?.removeFromSuperview()
@@ -426,7 +583,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         persist()
     }
 
-    private func registerTabUndo(_ action: @escaping @MainActor (AppDelegate) -> Void) {
+    private func registerTabUndo(_ action: @escaping @MainActor (NoteController) -> Void) {
         let newGroup = !tabUndo.isUndoing && !tabUndo.isRedoing
         if newGroup { tabUndo.beginUndoGrouping() }
         tabUndo.registerUndo(withTarget: self) { delegate in
@@ -523,7 +680,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         updateFormatButtons()
     }
 
-    private func finishEditing() {
+    fileprivate func finishEditing() {
         textView.unmarkText()
         textView.breakUndoCoalescing()
         updateCurrentText(textView.string)
@@ -537,22 +694,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         preferTabUndo = false
         notebook.notes[index].text = text
         notebook.notes[index].formatting = formatting
-        if changed { tabShelf.updateTitle(for: notebook.notes[index]) }
+        if changed {
+            tabShelf.updateTitle(for: notebook.notes[index])
+            let title = text.isEmpty ? "BlinkNote" : notebook.notes[index].title + " — BlinkNote"
+            if window.title != title { window.title = title }
+        }
         persist()
     }
 
-    private func persist() {
-        guard !loadFailed else { return }
-        do {
-            try store.save(notebook)
-            storageError = nil
-        } catch {
-            storageError = L10n.text("write_error")
-        }
-        updateStorageStatus()
-    }
+    private func persist() { owner.persist() }
 
-    private func updateStorageStatus() {
+    fileprivate func updateStorageStatus() {
         let icon = storageError == nil ? "checkmark.circle.fill" : "exclamationmark.circle.fill"
         statusIcon.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
         statusIcon.contentTintColor = storageError == nil ? .systemGreen : .systemRed
@@ -594,7 +746,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         try Data(text.utf8).write(to: url, options: .atomic)
     }
 
-    private func presentError(_ title: String, detail: String) {
+    fileprivate func presentError(_ title: String, detail: String) {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = title
@@ -604,13 +756,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        #if !BLINKNOTE_TESTS
-        if menuItem.action == #selector(toggleAutomaticUpdates(_:)) {
-            let updater = updaterController.updater
-            menuItem.state = updater.automaticallyDownloadsUpdates ? .on : .off
-            return updater.automaticallyChecksForUpdates
-        }
-        #endif
         switch menuItem.action {
         case #selector(toggleAlwaysOnTop(_:)):
             menuItem.state = window?.level == .floating ? .on : .off
@@ -631,8 +776,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let appMenu = NSMenu()
         appItem.submenu = appMenu
         #if !BLINKNOTE_TESTS
-        appMenu.addItem(withTitle: L10n.text("check_updates"), action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent: "").target = updaterController
-        appMenu.addItem(withTitle: L10n.text("auto_updates"), action: #selector(toggleAutomaticUpdates(_:)), keyEquivalent: "").target = self
+        appMenu.addItem(withTitle: L10n.text("check_updates"), action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent: "").target = owner.updaterController
+        appMenu.addItem(withTitle: L10n.text("auto_updates"), action: #selector(AppDelegate.toggleAutomaticUpdates(_:)), keyEquivalent: "").target = owner
         appMenu.addItem(.separator())
         #endif
         appMenu.addItem(withTitle: L10n.text("about"), action: #selector(showAbout(_:)), keyEquivalent: "").target = self
@@ -649,6 +794,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let noteItem = NSMenuItem(title: L10n.text("note_menu"), action: nil, keyEquivalent: "")
         noteItem.submenu = noteMenu
         bar.addItem(noteItem)
+        let newWindow = noteMenu.addItem(withTitle: L10n.text("new_window"), action: #selector(AppDelegate.newWindow(_:)), keyEquivalent: "n")
+        newWindow.target = owner
+        newWindow.keyEquivalentModifierMask = [.command, .shift]
         noteMenu.addItem(withTitle: L10n.text("new_note_tab"), action: #selector(newTab(_:)), keyEquivalent: "n").target = self
         noteMenu.addItem(withTitle: L10n.text("new_tab"), action: #selector(newTab(_:)), keyEquivalent: "t").target = self
         noteMenu.addItem(withTitle: L10n.text("duplicate_tab"), action: #selector(duplicateActiveTab(_:)), keyEquivalent: "").target = self
@@ -791,7 +939,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         textView.undoManager?.setActionName(L10n.text("clear_done"))
     }
 
-    private func confirmDiscard(_ title: String, detail: String, button: String) -> Bool {
+    fileprivate func confirmDiscard(_ title: String, detail: String, button: String) -> Bool {
         if let confirmationHandler { return confirmationHandler() }
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -802,17 +950,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         return alert.runModal() == .alertSecondButtonReturn
     }
 
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if let textView {
-            textView.unmarkText()
-            updateCurrentText(textView.string)
-        }
-        if storageError != nil, !loadFailed { persist() }
-        if let storageError, notebook.notes.contains(where: { !$0.text.isEmpty }) {
-            return confirmDiscard(L10n.text("unsaved"), detail: storageError,
-                                  button: L10n.text("quit_anyway")) ? .terminateNow : .terminateCancel
-        }
-        return .terminateNow
+    func windowDidBecomeMain(_ notification: Notification) { owner.focus(self) }
+
+    func windowWillClose(_ notification: Notification) {
+        tabShelf.cancelReorder()
+        owner.closed(self)
     }
 
     func windowWillMove(_ notification: Notification) {
@@ -840,16 +982,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         if textView != nil { finishEditing() }
         return true
     }
-
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        window.deminiaturize(nil)
-        window.makeKeyAndOrderFront(nil)
-        window.makeFirstResponder(textView)
-        return false
-    }
-
-    func applicationShouldSaveApplicationState(_ app: NSApplication) -> Bool { false }
-    func applicationShouldRestoreApplicationState(_ app: NSApplication) -> Bool { false }
 
     @objc private func showAbout(_ sender: Any?) {
         NSApp.orderFrontStandardAboutPanel(options: [

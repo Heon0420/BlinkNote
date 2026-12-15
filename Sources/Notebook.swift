@@ -70,6 +70,41 @@ struct Notebook: Codable {
     var notes: [Note]
     var selectedID: UUID
 
+    // Older versions can still read the complete, flat list of notes.
+    struct Group: Codable {
+        let count: Int
+        let selection: UUID
+    }
+    var groups: [Group]?
+
+    init(notes: [Note], selectedID: UUID) {
+        self.notes = notes
+        self.selectedID = selectedID
+    }
+
+    static func snapshot(_ books: [Notebook]) -> Notebook {
+        var result = Notebook(notes: books.flatMap(\.notes), selectedID: books[0].selectedID)
+        if books.count > 1 {
+            result.groups = books.map { Group(count: $0.notes.count, selection: $0.selectedID) }
+        }
+        return result
+    }
+
+    func splitWindows() -> [Notebook] {
+        let fallback = [Notebook(notes: notes, selectedID: selectedID)]
+        guard let groups else { return fallback }
+        var remaining = notes[...]
+        var books: [Notebook] = []
+        for group in groups {
+            guard group.count > 0, group.count <= remaining.count else { return fallback }
+            let slice = remaining.prefix(group.count)
+            guard slice.contains(where: { $0.id == group.selection }) else { return fallback }
+            books.append(Notebook(notes: Array(slice), selectedID: group.selection))
+            remaining = remaining.dropFirst(group.count)
+        }
+        return remaining.isEmpty ? books : fallback
+    }
+
     init() {
         let note = Note()
         notes = [note]
